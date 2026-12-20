@@ -1,0 +1,12 @@
+# ไฟล์ที่ไม่ควรอัปขึ้น GitHub
+venv/
+.venv/
+__pycache__/
+*.pt
+*.onnx
+*.h5
+violations/
+runs/
+students*.csv
+violations*.csv
+plates*.csv

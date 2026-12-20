@@ -1,0 +1,2044 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MotoGuard · ระบบตรวจจับหมวกกันน็อคและป้ายทะเบียน</title>
+<!--
+  ระบบตรวจจับหมวกกันน็อค + ป้ายทะเบียนรถจักรยานยนต์ (ทำงานในเบราว์เซอร์ทั้งหมด)
+  - ตรวจคน/มอไซค์ : TensorFlow.js COCO-SSD
+  - ตรวจหมวก/ป้าย  : โมเดล YOLOv8 ของคุณ (.onnx) ผ่าน onnxruntime-web
+                     export จาก .pt ด้วย:  yolo export model=helmet.pt format=onnx
+  - หาป้าย (สำรอง) : วิเคราะห์ภาพหาสี่เหลี่ยมพื้นขาว
+  - อ่านป้าย        : Tesseract.js (ภาษาไทย + อังกฤษ)
+  เปิดด้วย Chrome / Edge ต้องต่ออินเทอร์เน็ตครั้งแรกเพื่อโหลดไลบรารี
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+  // เลือกธีมก่อนหน้าเว็บแสดง (กันหน้าจอกะพริบ): ค่าที่เคยเลือก > ค่าของระบบ
+  (function () {
+    var t = null; try { t = localStorage.getItem("helmetPlate.theme.v1"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<style>
+  /* ================= Design tokens ================= */
+  :root, [data-theme="light"]{
+    color-scheme:light;
+    --bg:#F1F1EE; --card:#FFFFFF; --muted:#F3F3F0; --field:#F6F6F3; --hover:#EEEEEA;
+    --fg:#15171C; --fg-2:#3A3E48; --fg-3:#5F6672;
+    --border:#E7E7E2; --border-strong:#CFCFC8;
+    --ink:#15171C; --on-ink:#FFFFFF;                 /* ปุ่ม/แท็บที่เลือก แบบแคปซูลดำ */
+    --navy:#1E2846; --on-navy:#FFFFFF; --navy-2:#AEB7D0;
+    --accent:#EA580C; --accent-strong:#C2410C; --accent-hover:#9A3412; --on-accent:#FFFFFF;
+    --accent-soft:#FFEDE3; --accent-soft-fg:#9A3412;
+    --tan:#D8B48C;
+    --ok:#16A34A; --ok-fg:#15803D; --ok-soft:#E6F6EC;
+    --bad:#DC2626; --bad-fg:#B91C1C; --bad-soft:#FDECEC;
+    --warn:#D97706; --warn-fg:#92400E; --warn-soft:#FEF3DC;
+    --info:#2563EB; --plate:#9333EA; --moto:#2563EB;
+    --ring:#EA580C; --header-bg:rgba(241,241,238,.85);
+    --shadow:0 1px 2px rgba(21,23,28,.04),0 4px 16px rgba(21,23,28,.04);
+  }
+  [data-theme="dark"]{
+    color-scheme:dark;
+    --bg:#0D1018; --card:#161A25; --muted:#1E2331; --field:#11141D; --hover:#232939;
+    --fg:#F3F4F6; --fg-2:#C9CDD6; --fg-3:#9097A6;
+    --border:#252B3A; --border-strong:#3A4256;
+    --ink:#F3F4F6; --on-ink:#15171C;
+    --navy:#202A4A; --on-navy:#FFFFFF; --navy-2:#AEB7D0;
+    --accent:#F97316; --accent-strong:#C2410C; --accent-hover:#EA580C; --on-accent:#FFFFFF;
+    --accent-soft:rgba(249,115,22,.14); --accent-soft-fg:#FDBA74;
+    --tan:#C9A57E;
+    --ok:#22C55E; --ok-fg:#86EFAC; --ok-soft:rgba(34,197,94,.14);
+    --bad:#EF4444; --bad-fg:#FCA5A5; --bad-soft:rgba(239,68,68,.14);
+    --warn:#F59E0B; --warn-fg:#FCD34D; --warn-soft:rgba(245,158,11,.14);
+    --info:#3B82F6; --plate:#A855F7; --moto:#3B82F6;
+    --ring:#FB923C; --header-bg:rgba(13,16,24,.85);
+    --shadow:none;
+  }
+  :root{
+    --r-sm:10px; --r:14px; --r-lg:22px; --pill:999px;
+    --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+    --t:170ms cubic-bezier(.2,.6,.2,1);
+    --panel:var(--card); --line:var(--border); --text:var(--fg);
+    --stripes:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 2px,transparent 2px 9px);
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);font-size:15px;line-height:1.5;overflow-x:hidden;
+       font-family:"IBM Plex Sans Thai","Noto Sans Thai","Leelawadee UI",Tahoma,system-ui,sans-serif;
+       -webkit-font-smoothing:antialiased;transition:background-color var(--t),color var(--t)}
+  .ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .ic.sm{width:15px;height:15px}
+  :focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+  /* ================= Header ================= */
+  header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;
+         padding:var(--s3) var(--s5);background:var(--header-bg);backdrop-filter:saturate(1.4) blur(10px)}
+  .brand{display:flex;align-items:center;gap:var(--s3);margin-right:auto;min-width:0}
+  .brand .mark{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--ink);color:var(--on-ink)}
+  .brand .mark .ic{width:20px;height:20px;stroke-width:2.1}
+  .brand h1{font-size:17px;margin:0;font-weight:700;letter-spacing:-.01em;line-height:1.2}
+  .brand small{display:block;font-size:12px;color:var(--fg-3);font-weight:400}
+  .badges{display:flex;gap:6px;flex-wrap:wrap}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:5px 11px;border-radius:var(--pill);
+         background:var(--card);color:var(--fg-2);white-space:nowrap;box-shadow:0 0 0 1px var(--border) inset}
+  .badge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--fg-3)}
+  .badge.on::before{background:var(--ok)}
+  .badge.off::before{background:var(--warn)}
+  .badge.load::before{background:var(--info);animation:pulse 1.2s ease-in-out infinite}
+  @keyframes pulse{50%{opacity:.3}}
+  .iconbtn{width:40px;height:40px;padding:0!important;border-radius:50%!important;background:var(--card)!important;color:var(--fg)!important;
+           box-shadow:0 0 0 1px var(--border) inset!important}
+  .iconbtn:hover{background:var(--hover)!important}
+  [data-theme="dark"] .only-light,[data-theme="light"] .only-dark{display:none}
+
+  /* ================= Tabs (segmented pill) ================= */
+  .tabs{display:flex;gap:2px;background:var(--card);border-radius:var(--pill);padding:4px;box-shadow:0 0 0 1px var(--border) inset}
+  .tab{background:transparent!important;color:var(--fg-3)!important;padding:0 18px!important;border-radius:var(--pill)!important;
+       height:36px!important;font-size:14px;font-weight:500!important;box-shadow:none!important}
+  .tab:hover{color:var(--fg)!important}
+  .tab.active{background:var(--ink)!important;color:var(--on-ink)!important}
+  .page{display:none}.page.active{display:block}
+
+  /* ================= Layout ================= */
+  main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(340px,1fr);gap:var(--s5);padding:var(--s4) var(--s5) var(--s5);
+       max-width:1680px;margin:0 auto}
+  @media(max-width:1024px){main{grid-template-columns:minmax(0,1fr)}}
+  @media(max-width:640px){main,.reg{padding:var(--s3);gap:var(--s3)} header{padding:var(--s3)}}
+  .side{display:flex;flex-direction:column;gap:var(--s5);min-width:0}
+  .panel,.side,.page{min-width:0}
+  .panel{background:var(--card);border-radius:var(--r-lg);padding:var(--s5);box-shadow:var(--shadow);
+         border:1px solid var(--border)}
+  [data-theme="light"] .panel{border-color:transparent}
+  @media(max-width:640px){.panel{padding:var(--s4)}}
+  .panel h2{font-size:17px;margin:0 0 var(--s4);font-weight:700;letter-spacing:-.01em;display:flex;justify-content:space-between;align-items:center;gap:var(--s2)}
+
+  /* ================= Viewer ================= */
+  .viewer{position:relative;background:#0B0E16;border-radius:var(--r);overflow:hidden;aspect-ratio:16/9;
+          display:flex;align-items:center;justify-content:center}
+  .viewer canvas{width:100%;height:100%;object-fit:contain;display:none}
+  .viewer .empty{color:#9097A6;font-size:14px;text-align:center;padding:var(--s5);line-height:1.7}
+
+  /* ================= Controls ================= */
+  .controls{display:flex;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s4);align-items:center}
+  select,input[type=text],input[type=password]{background:var(--field);color:var(--fg);border:1px solid var(--border);
+         border-radius:var(--pill);padding:0 16px;height:40px;font:inherit;font-size:14px;transition:border-color var(--t),background-color var(--t)}
+  select{cursor:pointer;padding-right:34px;appearance:none;
+         background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%235F6672' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+         background-repeat:no-repeat;background-position:right 13px center}
+  select:hover,input[type=text]:hover,input[type=password]:hover{border-color:var(--border-strong)}
+  select:focus,input:focus{outline:none;border-color:var(--accent)}
+  button,.filebtn{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);
+         background:var(--accent-strong);color:var(--on-accent);border:0;border-radius:var(--pill);padding:0 18px;height:40px;
+         font:inherit;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;
+         transition:background-color var(--t),color var(--t),opacity var(--t),box-shadow var(--t)}
+  button:hover{background:var(--accent-hover)}
+  button.sec,.filebtn{background:var(--muted);color:var(--fg);font-weight:500;box-shadow:0 0 0 1px var(--border) inset}
+  button.sec:hover,.filebtn:hover{background:var(--hover)}
+  .filebtn{position:relative;overflow:hidden}
+  .filebtn:focus-within{outline:2px solid var(--ring);outline-offset:2px}
+  .filebtn input{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+  button.testOn{background:var(--warn-soft);color:var(--warn-fg);box-shadow:0 0 0 1px var(--warn) inset}
+  button.testOn:hover{background:var(--warn-soft)}
+  button.small{height:32px;padding:0 12px;font-size:13px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .ctl-sep{width:1px;height:24px;background:var(--border);margin:0 var(--s1)}
+  @media(max-width:640px){.ctl-sep{display:none}}
+  .msg{font-size:13px;color:var(--fg-3);margin-top:var(--s3);min-height:20px;overflow-wrap:anywhere}
+  .legend{display:flex;gap:var(--s4);flex-wrap:wrap;font-size:12px;color:var(--fg-3);margin-top:var(--s3)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:50%}
+  .warnbox{display:flex;gap:var(--s2);align-items:flex-start;font-size:13px;color:var(--warn-fg);background:var(--warn-soft);
+           border-radius:var(--r-sm);padding:10px 14px;margin-top:var(--s3)}
+
+  /* ================= Settings ================= */
+  details{margin-top:var(--s4);border-top:1px solid var(--border);padding-top:var(--s3)}
+  summary{cursor:pointer;font-size:14px;color:var(--fg-2);font-weight:600;display:flex;align-items:center;gap:var(--s2);
+          list-style:none;min-height:38px;border-radius:var(--r-sm)}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"";margin-left:auto;width:8px;height:8px;border-right:2px solid var(--fg-3);border-bottom:2px solid var(--fg-3);
+                 transform:rotate(45deg);transition:transform var(--t);margin-right:6px}
+  details[open] summary::after{transform:rotate(-135deg)}
+  summary:hover{color:var(--fg)}
+  .settings{display:grid;grid-template-columns:150px 1fr;gap:var(--s3) var(--s4);align-items:center;margin-top:var(--s3);font-size:14px}
+  @media(max-width:640px){.settings{grid-template-columns:1fr;gap:6px}}
+  .settings > span:not(.hint){color:var(--fg-3);font-size:13px}
+  .settings .hint{grid-column:1/-1;font-size:12px;color:var(--fg-3);margin-top:-6px}
+  .hint{color:var(--fg-3);font-size:12px}
+  .row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
+  input[type=checkbox],input[type=radio]{width:16px;height:16px;accent-color:var(--accent-strong);cursor:pointer;margin:0}
+  label.row{cursor:pointer}
+  input[type=range]{accent-color:var(--accent-strong);width:min(200px,60vw);cursor:pointer}
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;background:var(--muted);
+       padding:1px 7px;border-radius:6px;color:var(--fg-2)}
+
+  /* ================= Stats (navy hero + orange + plain) ================= */
+  .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:var(--s3);margin-bottom:var(--s5)}
+  .stat{position:relative;background:var(--field);border-radius:var(--r);padding:var(--s4);overflow:hidden;min-height:104px;
+        display:flex;flex-direction:column;justify-content:space-between}
+  .stat .v{font-size:34px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.03em;order:2;margin-top:var(--s3)}
+  .stat .l{font-size:13px;color:var(--fg-3);font-weight:500;line-height:1.35;order:1}
+  .stat.hero{background:var(--navy);background-image:var(--stripes);color:var(--on-navy)}
+  .stat.hero .l{color:var(--navy-2)}
+  .stat.bad{background:var(--accent-strong);color:#fff}
+  .stat.bad .l{color:#FFFFFF;opacity:.92}
+  .stat.plate .v{color:var(--plate)}
+  .stat .bar{order:3;height:6px;border-radius:var(--pill);background:rgba(255,255,255,.18);margin-top:var(--s3);overflow:hidden}
+  .stat .bar i{display:block;height:100%;width:0;background:#fff;border-radius:inherit;transition:width .4s ease}
+
+  /* ================= Lists ================= */
+  .list{display:flex;flex-direction:column;gap:var(--s2);max-height:360px;overflow:auto;padding-right:2px}
+  .item{display:flex;gap:var(--s3);align-items:center;background:var(--field);border-radius:var(--r);padding:10px}
+  .item img{width:88px;height:64px;object-fit:cover;border-radius:10px;background:#000;cursor:zoom-in;flex:none}
+  .item img.pl{width:64px}
+  @media(max-width:640px){.item img{width:64px;height:48px}.item img.pl{width:48px}}
+  .item .t{font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .item .s{font-size:12px;color:var(--fg-3);margin-top:2px}
+  .tag{font-size:11px;font-weight:600;padding:2px 9px;border-radius:var(--pill);background:var(--bad-soft);color:var(--bad-fg)}
+  .tag.warn{background:var(--warn-soft);color:var(--warn-fg)}
+  .none{font-size:13px;color:var(--fg-3);padding:var(--s5) var(--s2);text-align:center;border:1.5px dashed var(--border-strong);border-radius:var(--r)}
+  .who{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--ok-fg);margin-top:3px}
+  .who.maybe{color:var(--warn-fg)}
+  .lightbox{position:fixed;inset:0;background:rgba(11,14,22,.85);display:none;align-items:center;justify-content:center;z-index:9;cursor:zoom-out}
+  .lightbox img{max-width:92vw;max-height:90vh;border-radius:var(--r)}
+
+  /* ================= Registration ================= */
+  .reg{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:var(--s5);padding:var(--s4) var(--s5) var(--s5);max-width:1680px;margin:0 auto}
+  @media(max-width:1024px){.reg{grid-template-columns:minmax(0,1fr)}}
+  .form{display:flex;flex-direction:column;gap:var(--s4)}
+  .form label{font-size:13px;color:var(--fg-2);font-weight:600;display:flex;flex-direction:column;gap:6px}
+  .form input,.toolbar input{width:100%;background:var(--field);color:var(--fg);border:1px solid var(--border);
+         border-radius:var(--r-sm);padding:0 14px;height:44px;font:inherit;font-size:15px;font-weight:400;transition:border-color var(--t)}
+  .form input::placeholder,.toolbar input::placeholder{color:var(--fg-3);opacity:.8}
+  .form input:focus,.toolbar input:focus{outline:none;border-color:var(--accent)}
+  .plategrid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3)}
+  .plategrid label:last-child{grid-column:1/-1}
+  .platepreview{border:2px solid #15171C;background:#fff;color:#15171C;border-radius:8px;width:156px;margin:var(--s1) auto 0;
+         text-align:center;padding:8px 4px;line-height:1.25;font-weight:700;box-shadow:0 0 0 5px var(--muted)}
+  .platepreview .p1{font-size:20px}.platepreview .p2{font-size:12px;font-weight:600}.platepreview .p3{font-size:22px;font-variant-numeric:tabular-nums}
+  .formerr{font-size:13px;color:var(--bad-fg);min-height:20px}
+  .btnrow{display:flex;gap:var(--s2)}
+  .btnrow button{flex:1;height:46px}
+  .toolbar{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap;margin-bottom:var(--s4)}
+  .search{position:relative;flex:1;min-width:220px}
+  .search .ic{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--fg-3);pointer-events:none}
+  .search input{padding-left:42px;border-radius:var(--pill)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{text-align:left;font-weight:500;color:var(--fg-3);font-size:12px;padding:10px 14px;border-bottom:1px solid var(--border);
+     white-space:nowrap;position:sticky;top:0;background:var(--card)}
+  td{padding:13px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr{transition:background-color var(--t)}
+  tbody tr:hover td{background:var(--field)}
+  td.num{font-variant-numeric:tabular-nums}
+  .pl-chip{display:inline-block;background:#fff;color:#15171C;border:1.5px solid #15171C;border-radius:5px;padding:0 8px;font-weight:700;font-size:13px;white-space:nowrap}
+  .vcount{display:inline-grid;place-items:center;min-width:26px;height:22px;padding:0 7px;border-radius:var(--pill);
+          background:var(--accent-soft);color:var(--accent-soft-fg);font-weight:700;font-size:12px}
+  .acts{white-space:nowrap;text-align:right}
+  .acts button{height:32px;padding:0 14px;font-size:13px;margin-left:6px}
+  button.danger{background:transparent;color:var(--bad-fg);box-shadow:0 0 0 1px var(--bad) inset}
+  button.danger:hover{background:var(--bad-soft)}
+  .tablewrap{overflow:auto;max-height:calc(100vh - 260px);border:1px solid var(--border);border-radius:var(--r)}
+  .tablewrap td.none{border:0;border-radius:0}
+  .count{font-size:13px;color:var(--fg-3);font-weight:400}
+  /* ---------- ใบหน้า ---------- */
+  .facebox{display:flex;flex-direction:column;gap:var(--s3);background:var(--field);border-radius:var(--r);padding:var(--s4)}
+  .facehead{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;color:var(--fg-2)}
+  .facevideo{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-sm);background:#0B0E16;display:none;transform:scaleX(-1)}
+  .facethumbs{display:flex;gap:6px;flex-wrap:wrap}
+  .facethumbs span{width:44px;height:44px;border-radius:50%;background:var(--muted);display:grid;place-items:center;overflow:hidden;
+                   font-size:11px;color:var(--fg-3);box-shadow:0 0 0 2px var(--card)}
+  .facethumbs img{width:100%;height:100%;object-fit:cover}
+  .consent{font-size:12px!important;font-weight:400!important;color:var(--fg-3)!important;flex-direction:row!important;align-items:flex-start!important;gap:8px!important;cursor:pointer}
+  .consent input{margin-top:2px}
+  .facebox .btnrow button,.facebox .btnrow .filebtn{height:38px;font-size:13px;flex:1}
+  .facechip{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--fg-2)}
+  .form .filebtn{flex-direction:row;gap:var(--s2);font-size:13px;font-weight:500;color:var(--fg)}
+  .form input[type=checkbox]{width:16px;height:16px;padding:0;flex:none;border-radius:4px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.6 7.5 9.5 4.3-.9 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5.2 9.4A1.7 1.7 0 0 0 6.3 21h11.4a1.7 1.7 0 0 0 1.5-2.6L14 9V3M7.5 15h9"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.4 3.6-5.5 7-5.5s6.2 2.1 7 5.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4M12 17h.01"/></symbol>
+</svg>
+<header>
+  <div class="brand">
+    <div class="mark"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg></div>
+    <div><h1>MotoGuard</h1><small>ระบบตรวจจับหมวกกันน็อคและป้ายทะเบียน</small></div>
+  </div>
+  <div class="tabs">
+    <button class="tab active" data-page="pageDetect">ตรวจจับ</button>
+    <button class="tab" data-page="pageReg">ลงทะเบียนนักเรียน</button>
+  </div>
+  <button class="iconbtn" id="btnTheme" type="button" aria-label="สลับโหมดมืด/สว่าง" title="สลับโหมดมืด/สว่าง">
+    <svg class="ic only-light" aria-hidden="true"><use href="#i-moon"/></svg>
+    <svg class="ic only-dark" aria-hidden="true"><use href="#i-sun"/></svg>
+  </button>
+  <div class="badges">
+    <span class="badge load" id="b-coco">ตัวตรวจคน/รถ</span>
+    <span class="badge off" id="b-helmet">โมเดลหมวก</span>
+    <span class="badge off" id="b-plate">ป้าย (สำรอง)</span>
+    <span class="badge" id="b-ocr">OCR</span>
+    <span class="badge" id="b-face" style="display:none">จดจำใบหน้า</span>
+  </div>
+</header>
+
+<div class="page active" id="pageDetect">
+<main>
+  <section class="panel">
+    <h2>ภาพสด</h2>
+    <div class="viewer">
+      <div class="empty" id="empty">กำลังโหลดตัวตรวจจับ...<br>(ครั้งแรกใช้เวลาสักครู่ ต้องต่ออินเทอร์เน็ต)</div>
+      <canvas id="canvas"></canvas>
+    </div>
+    <div class="controls">
+      <select id="camSel"><option value="">กล้องเริ่มต้น</option></select>
+      <select id="resSel" title="ความละเอียดกล้อง">
+        <option value="1920x1080" selected>1080p</option>
+        <option value="1280x720">720p</option>
+        <option value="640x480">480p</option>
+      </select>
+      <select id="taskSel" title="ตรวจอะไร">
+        <option value="both">หมวก + ป้าย</option>
+        <option value="helmet">หมวกอย่างเดียว</option>
+        <option value="plate">ป้ายอย่างเดียว</option>
+      </select>
+      <select id="modeSel" title="โหมดตรวจจับ">
+        <option value="fast">โหมด: เร็ว</option>
+        <option value="normal">โหมด: มาตรฐาน</option>
+        <option value="fine" selected>โหมด: ละเอียด</option>
+      </select>
+      <span class="ctl-sep" aria-hidden="true"></span>
+      <button id="btnCam" disabled><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg>เปิดเว็บแคม</button>
+      <button id="btnStop" class="sec" disabled><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg>หยุด</button>
+      <label class="filebtn" tabindex="0"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>รูป/คลิป<input type="file" id="fileMedia" accept="image/*,video/*"></label>
+      <button class="sec" id="btnTest" title="ตรวจหมวกทุกคนในภาพ แม้ไม่ได้อยู่บนมอไซค์ (ไม่บันทึกเป็นการฝ่าฝืน)"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span id="btnTestTxt">โหมดทดสอบ: ปิด</span></button>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--moto)"></i>มอไซค์</span>
+      <span><i style="background:var(--ok)"></i>สวมหมวก</span>
+      <span><i style="background:var(--bad)"></i>ไม่สวมหมวก</span>
+      <span><i style="background:var(--warn)"></i>ไม่ทราบ</span>
+      <span><i style="background:var(--plate)"></i>ป้ายทะเบียน</span>
+    </div>
+    <div class="msg" id="msg"></div>
+    <div class="warnbox" id="warn"><svg class="ic sm" aria-hidden="true"><use href="#i-alert"/></svg><span>ยังไม่ได้ใส่โมเดลหมวก — สถานะหมวกจะเป็น “?” และจะไม่นับการฝ่าฝืน (เปิด “ตั้งค่าโมเดล” ด้านล่าง)</span></div>
+
+    <details id="settingsBox">
+      <summary><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>ตั้งค่าโมเดล</summary>
+      <div class="settings">
+        <span>ตรวจหมวกด้วย</span>
+        <div class="row">
+          <label class="row"><input type="radio" name="helmetSrc" value="onnx" checked> ไฟล์ .onnx</label>
+          <label class="row"><input type="radio" name="helmetSrc" value="api"> Roboflow API</label>
+        </div>
+
+        <span class="src-onnx">โมเดลหมวก</span>
+        <div class="row src-onnx">
+          <label class="filebtn">เลือก helmet.onnx<input type="file" id="fileHelmet" accept=".onnx"></label>
+          <span id="helmetName" class="hint" style="margin:0">ยังไม่ได้เลือก</span>
+        </div>
+
+        <span class="src-api">Model ID</span>
+        <input type="text" id="rfModel" class="src-api" placeholder="ชื่อโปรเจกต์/เวอร์ชัน เช่น hemlet-7jzok/2">
+        <span class="src-api">API Key</span>
+        <div class="row src-api">
+          <input type="password" id="rfKey" placeholder="Private API Key" style="flex:1;min-width:160px" autocomplete="off">
+          <label class="row"><input type="checkbox" id="rfRemember"> จำไว้ในเครื่องนี้</label>
+        </div>
+        <span class="src-api">ส่งภาพทุก</span>
+        <div class="row src-api">
+          <select id="rfEvery"><option value="500">0.5 วินาที</option><option value="1000" selected>1 วินาที</option><option value="2000">2 วินาที</option><option value="5000">5 วินาที</option></select>
+          <button class="small sec" id="rfTest" type="button">ทดสอบการเชื่อมต่อ</button>
+          <span id="rfStatus" class="hint" style="margin:0"></span>
+        </div>
+        <div class="hint src-api">ทุกภาพที่ส่งใช้เครดิต Roboflow — ระบบส่งเฉพาะตอนมีคนในภาพ และไม่ถี่กว่าที่ตั้งไว้ · ต้องต่ออินเทอร์เน็ต · ผลจะช้ากว่าภาพสดเล็กน้อย</div>
+        <span class="src-onnx">ชื่อคลาส</span>
+        <input type="text" id="helmetClasses" class="src-onnx" value="helmet,no_helmet">
+        <div class="hint src-onnx">เรียงตามลำดับคลาสตอนเทรน (คั่นด้วย ,) คลาสที่มีคำว่า no / without = ไม่สวมหมวก</div>
+
+        <span>โมเดลป้าย</span>
+        <div class="row">
+          <label class="filebtn">เลือก plate.onnx<input type="file" id="filePlate" accept=".onnx"></label>
+          <span id="plateName" class="hint" style="margin:0">ไม่ใส่ก็ได้ (ใช้วิธีสำรอง)</span>
+        </div>
+        <div class="hint">แปลงไฟล์ .pt เป็น .onnx:&nbsp; <code>yolo export model=helmet.pt format=onnx</code></div>
+
+        <span>โมเดลคน/รถ</span>
+        <div class="row">
+          <label class="filebtn">เลือก yolov8s.onnx<input type="file" id="fileCoco" accept=".onnx"></label>
+          <span id="cocoName" class="hint" style="margin:0">ไม่ใส่ก็ได้ (ใช้ COCO-SSD)</span>
+        </div>
+        <div class="hint">แม่นกว่า COCO-SSD มาก โดยเฉพาะรถที่อยู่ไกล — สร้างด้วย <code>yolo export model=yolov8s.pt format=onnx</code></div>
+
+        <span>โหมดทดสอบ</span>
+        <label class="row"><input type="checkbox" id="optAllPersons"> ตรวจหมวกทุกคนในภาพ แม้ไม่ได้อยู่บนมอไซค์ (ไม่นับเป็นการฝ่าฝืน)</label>
+
+        <span>จดจำใบหน้า</span>
+        <label class="row"><input type="checkbox" id="optFace" checked> ระบุชื่อคนไม่สวมหมวกจากใบหน้า (ใช้ใบหน้าที่ลงทะเบียนไว้)</label>
+
+        <span>โมเดลที่จำไว้</span>
+        <div class="row">
+          <button class="small sec" id="btnForget" type="button">ล้างโมเดลที่จำไว้</button>
+          <span id="forgetMsg" class="hint" style="margin:0">เลือกไฟล์ครั้งเดียว ครั้งต่อไปเปิดหน้าเว็บจะโหลดให้เอง</span>
+        </div>
+
+        <span>หาป้ายทั้งภาพ</span>
+        <label class="row"><input type="checkbox" id="optScan" checked> หาป้ายแม้ไม่เจอมอไซค์ (สำหรับทดสอบหน้าเว็บแคม)</label>
+        <span>อ่านป้าย (OCR)</span>
+        <label class="row"><input type="checkbox" id="optOcr" checked> เปิด (ภาษาไทยโหลดครั้งแรกประมาณ 10 MB)</label>
+        <span>ความมั่นใจขั้นต่ำ</span>
+        <div class="row"><input type="range" id="optConf" min="0.2" max="0.8" step="0.05" value="0.4"><span id="confVal">0.40</span></div>
+      </div>
+    </details>
+  </section>
+
+  <div class="side">
+    <section class="panel">
+      <div class="stats">
+        <div class="stat hero"><div class="v" id="s-moto">0</div><div class="l">มอไซค์ในภาพ</div></div>
+        <div class="stat bad"><div class="v" id="s-vio">0</div><div class="l" id="s-vio-l">ไม่สวมหมวก</div></div>
+        <div class="stat plate"><div class="v" id="s-plate">0</div><div class="l">ป้ายในภาพ</div></div>
+        <div class="stat"><div class="v" id="s-fps">0</div><div class="l" id="s-fps-l">FPS</div></div>
+      </div>
+      <h2>รายการฝ่าฝืน <button class="small sec" id="csvVio"><svg class="ic sm" aria-hidden="true"><use href="#i-download"/></svg>CSV</button></h2>
+      <div class="list" id="vlist"><div class="none">ยังไม่มี</div></div>
+    </section>
+    <section class="panel">
+      <h2>ป้ายทะเบียนที่อ่านได้ <button class="small sec" id="csvPlate"><svg class="ic sm" aria-hidden="true"><use href="#i-download"/></svg>CSV</button></h2>
+      <div class="list" id="plist"><div class="none">ยังไม่มี</div></div>
+    </section>
+  </div>
+</main>
+</div>
+
+<!-- ===================== ลงทะเบียนนักเรียน ===================== -->
+<div class="page" id="pageReg">
+<div class="reg">
+  <section class="panel">
+    <h2 id="formTitle">เพิ่มนักเรียน</h2>
+    <form class="form" id="stuForm" autocomplete="off">
+      <label>ชื่อ-นามสกุล *<input id="fName" required placeholder="เช่น สมชาย ใจดี"></label>
+      <label>รหัสนักเรียน *<input id="fId" required inputmode="numeric" placeholder="เช่น 12345"></label>
+      <label>ห้องเรียน<input id="fRoom" placeholder="เช่น ม.4/2"></label>
+      <div class="plategrid">
+        <label>หมวดทะเบียน<input id="fPrefix" placeholder="เช่น 1กข"></label>
+        <label>เลขทะเบียน<input id="fNumber" inputmode="numeric" placeholder="เช่น 123"></label>
+        <label>จังหวัด<input id="fProvince" list="provList" placeholder="พิมพ์แล้วเลือก"></label>
+      </div>
+      <datalist id="provList"></datalist>
+      <div class="platepreview" id="preview"><div class="p1">—</div><div class="p2">จังหวัด</div><div class="p3">—</div></div>
+      <div class="facebox">
+        <div class="facehead"><span>ใบหน้า (ไม่บังคับ)</span><span id="faceCount" class="count">ยังไม่มี</span></div>
+        <video id="faceVideo" class="facevideo" muted playsinline></video>
+        <div class="facethumbs" id="faceThumbs"></div>
+        <div class="btnrow">
+          <button type="button" class="sec" id="btnFaceCam"><svg class="ic sm" aria-hidden="true"><use href="#i-video"/></svg>เปิดกล้อง</button>
+          <button type="button" id="btnFaceShot" disabled>บันทึกใบหน้า</button>
+        </div>
+        <div class="btnrow">
+          <label class="filebtn" tabindex="0"><svg class="ic sm" aria-hidden="true"><use href="#i-upload"/></svg>อัปโหลดรูป<input type="file" id="faceFile" accept="image/*" multiple></label>
+          <button type="button" class="danger" id="btnFaceClear">ลบใบหน้า</button>
+        </div>
+        <label class="consent"><input type="checkbox" id="faceConsent"> นักเรียน (และผู้ปกครองกรณียังไม่บรรลุนิติภาวะ) ยินยอมให้เก็บข้อมูลใบหน้าเพื่อใช้ในระบบนี้แล้ว</label>
+        <div class="hint" id="faceMsg">ถ่าย 3–5 รูป หน้าตรงและเอียงเล็กน้อย ไม่ใส่หมวก แสงสว่างพอ — ระบบเก็บเฉพาะตัวเลขลักษณะใบหน้า ไม่เก็บรูป</div>
+      </div>
+      <div class="formerr" id="formErr"></div>
+      <div class="btnrow">
+        <button type="submit" id="btnSave">บันทึก</button>
+        <button type="button" class="sec" id="btnClear">ล้างฟอร์ม</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>รายชื่อนักเรียน <span class="count" id="stuCount"></span></h2>
+    <div class="toolbar">
+      <div class="search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input id="search" placeholder="ค้นหาชื่อ รหัส ห้อง หรือเลขทะเบียน" aria-label="ค้นหานักเรียน"></div>
+      <label class="filebtn" tabindex="0"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg>นำเข้า CSV<input type="file" id="fileCsv" accept=".csv,text/csv"></label>
+      <button class="sec" id="btnExport"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>ส่งออก CSV</button>
+      <button class="sec" id="btnTemplate">แบบฟอร์ม CSV</button>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>รหัส</th><th>ชื่อ-นามสกุล</th><th>ห้อง</th><th>ทะเบียนรถ</th><th>ใบหน้า</th><th>ฝ่าฝืน (รอบนี้)</th><th></th></tr></thead>
+        <tbody id="stuBody"></tbody>
+      </table>
+    </div>
+    <div class="msg" id="regMsg">ข้อมูลเก็บไว้ในเบราว์เซอร์เครื่องนี้ — กด “ส่งออก CSV” เพื่อสำรองข้อมูลเป็นระยะ</div>
+  </section>
+</div>
+</div>
+
+<div class="lightbox" id="lb"><img id="lbimg" alt=""></div>
+
+<!-- ======================================================================
+     CORE: ฟังก์ชันคำนวณล้วน (ไม่ขึ้นกับเบราว์เซอร์)
+     ====================================================================== -->
+<script id="core">
+const Core = (() => {
+  // ---------- กล่อง [x1,y1,x2,y2] ----------
+  const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  function inter(a, b) {
+    const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+    const x2 = Math.min(a[2], b[2]), y2 = Math.min(a[3], b[3]);
+    return Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  }
+  const iou = (a, b) => { const i = inter(a, b); return i ? i / (area(a) + area(b) - i + 1e-6) : 0; };
+  const overlapRatio = (inner, outer) => inter(inner, outer) / Math.max(1, area(inner));
+  const clip = (b, W, H) => [Math.max(0, Math.round(b[0])), Math.max(0, Math.round(b[1])),
+                             Math.min(W - 1, Math.round(b[2])), Math.min(H - 1, Math.round(b[3]))];
+  function expand(b, fx, fy, W, H) {
+    const w = b[2] - b[0], h = b[3] - b[1];
+    return clip([b[0] - fx * w, b[1] - fy * h, b[2] + fx * w, b[3] + fy * h], W, H);
+  }
+  const headRegion = p => [p[0], p[1], p[2], p[1] + 0.30 * (p[3] - p[1])];
+
+  // ---------- จับคู่คนขี่กับรถ ----------
+  function assignRiders(persons, motos, W, H) {
+    motos.forEach(m => m.riders = []);
+    persons.forEach(p => {
+      let best = null, bestS = 0;
+      const cx = (p[0] + p[2]) / 2;
+      for (const m of motos) {
+        const mw = m.box[2] - m.box[0];
+        if (cx < m.box[0] - 0.1 * mw || cx > m.box[2] + 0.1 * mw) continue;
+        const s = overlapRatio(p, expand(m.box, 0.15, 0.9, W, H));
+        if (s > bestS) { best = m; bestS = s; }
+      }
+      if (best && bestS > 0.5) best.riders.push(p);
+    });
+  }
+
+  // helmetDets: [{box, ok:true/false, conf}] -> true/false/null
+  function helmetStatus(person, helmetDets) {
+    const head = expand(headRegion(person), 0.2, 0.3, 1e9, 1e9);
+    let best = null, bestS = 0;
+    for (const d of helmetDets) {
+      const s = overlapRatio(d.box, head) * d.conf;
+      if (s > bestS) { best = d.ok; bestS = s; }
+    }
+    return bestS > 0.15 ? best : null;
+  }
+
+  // จับคู่ผลหมวกกับคนแบบ "หนึ่งผลต่อหนึ่งคน" (กันผลเดียวถูกนับให้หลายคน)
+  // คืน array ตามลำดับ persons: {status:true/false/null, det}
+  function matchHelmets(persons, dets) {
+    const pairs = [];
+    persons.forEach((p, pi) => {
+      // เผื่อด้านล่างมากหน่อย: คนที่อยู่ใกล้กล้อง หัวกินพื้นที่มากกว่า 30% ของกรอบคน
+      const head = expand(headRegion(p), 0.2, 0.6, 1e9, 1e9);
+      const pw = Math.max(1, p[2] - p[0]);
+      dets.forEach((d, di) => {
+        const ov = overlapRatio(d.box, head);
+        if (ov * d.conf <= 0.15) return;
+        // จุดกลางของกรอบหมวกต้องอยู่ในแนวตัวคน และอยู่ช่วงบนของตัว (กันจับคู่กับของข้าง ๆ เช่นไมค์/ฉากหลัง)
+        const cx = (d.box[0] + d.box[2]) / 2, cy = (d.box[1] + d.box[3]) / 2;
+        if (cx < p[0] || cx > p[2] || cy > p[1] + 0.6 * (p[3] - p[1])) return;
+        // ความพอดีของขนาด: หัวกว้างราว 40-100% ของกรอบคน ถ้ากรอบคนกว้างกว่าหัวมาก (มักเป็นกรอบคนที่จับผิด) คะแนนลด
+        const fit = Math.min(1, ((d.box[2] - d.box[0]) / pw) / 0.4);
+        pairs.push({ pi, di, score: ov * d.conf * fit + 0.3 * iou(d.box, head) });
+      });
+    });
+    pairs.sort((a, b) => b.score - a.score);
+    const out = persons.map(() => ({ status: null, det: null })), usedP = new Set(), usedD = new Set();
+    for (const pr of pairs) {
+      if (usedP.has(pr.pi) || usedD.has(pr.di)) continue;
+      usedP.add(pr.pi); usedD.add(pr.di);
+      out[pr.pi] = { status: dets[pr.di].ok, det: dets[pr.di] };
+    }
+    return out;
+  }
+
+  // ---------- หาป้ายแบบสำรอง (สี่เหลี่ยมพื้นขาว มีตัวอักษร) ----------
+  function otsu(gray) {
+    const hist = new Array(256).fill(0);
+    for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+    const total = gray.length;
+    let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, best = 0, th = 127;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue;
+      const wF = total - wB; if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB, mF = (sum - sumB) / wF;
+      const v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > best) { best = v; th = t; }
+    }
+    return th;
+  }
+
+  // gray: Uint8Array ขนาด w*h  คืน [{score, box}] ในพิกัดของ gray
+  function plateCandidates(gray, w, h, opt = {}) {
+    const minA = opt.minAreaFrac ?? 0.01, maxA = opt.maxAreaFrac ?? 0.35;
+    const arMin = opt.arMin ?? 0.9, arMax = opt.arMax ?? 2.4;
+    const minScore = opt.minScore ?? 0.45, topK = opt.topK ?? 1;
+    if (w < 20 || h < 20) return [];
+    const th = Math.max(otsu(gray), 110);
+    const label = new Int32Array(w * h);
+    const stack = new Int32Array(w * h);
+    const out = [];
+    let id = 0;
+    for (let s = 0; s < w * h; s++) {
+      if (label[s] || gray[s] <= th) continue;
+      id++;
+      let sp = 0, n = 0, x1 = w, y1 = h, x2 = 0, y2 = 0;
+      stack[sp++] = s; label[s] = id;
+      while (sp) {
+        const p = stack[--sp], x = p % w, y = (p / w) | 0;
+        n++;
+        if (x < x1) x1 = x; if (x > x2) x2 = x; if (y < y1) y1 = y; if (y > y2) y2 = y;
+        if (x > 0     && !label[p - 1] && gray[p - 1] > th) { label[p - 1] = id; stack[sp++] = p - 1; }
+        if (x < w - 1 && !label[p + 1] && gray[p + 1] > th) { label[p + 1] = id; stack[sp++] = p + 1; }
+        if (y > 0     && !label[p - w] && gray[p - w] > th) { label[p - w] = id; stack[sp++] = p - w; }
+        if (y < h - 1 && !label[p + w] && gray[p + w] > th) { label[p + w] = id; stack[sp++] = p + w; }
+      }
+      const bw = x2 - x1 + 1, bh = y2 - y1 + 1, ba = bw * bh;
+      if (ba < minA * w * h || ba > maxA * w * h) continue;
+      const ar = bw / bh;
+      if (ar < arMin || ar > arMax) continue;
+      const fill = n / ba;
+      if (fill < 0.45) continue;
+      // ความแปรปรวนภายในกรอบ (ป้ายจริงมีตัวอักษรสีเข้ม)
+      let s1 = 0, s2 = 0;
+      for (let yy = y1; yy <= y2; yy++) for (let xx = x1; xx <= x2; xx++) {
+        const g = gray[yy * w + xx]; s1 += g; s2 += g * g;
+      }
+      const mean = s1 / ba, std = Math.sqrt(Math.max(0, s2 / ba - mean * mean));
+      if (std < 20) continue;  // พื้นขาวล้วน ไม่มีตัวอักษร
+      const rectBonus = fill > 0.7 ? 1.3 : 1.0;
+      const score = rectBonus * (0.4 * Math.min(1, std / 64) + 0.4 * mean / 255 + 0.2 * fill);
+      if (score >= minScore) out.push({ score, box: [x1, y1, x2 + 1, y2 + 1] });
+    }
+    out.sort((a, b) => b.score - a.score);
+    const kept = [];
+    for (const c of out) {
+      if (kept.every(k => iou(c.box, k.box) < 0.3 && overlapRatio(c.box, k.box) < 0.7)) kept.push(c);
+      if (kept.length >= topK) break;
+    }
+    return kept;
+  }
+
+  // ---------- แยกป้ายไทย หมวด / เลข / จังหวัด ----------
+  const PROVINCES = ["กรุงเทพมหานคร","กระบี่","กาญจนบุรี","กาฬสินธุ์","กำแพงเพชร","ขอนแก่น","จันทบุรี",
+    "ฉะเชิงเทรา","ชลบุรี","ชัยนาท","ชัยภูมิ","ชุมพร","เชียงราย","เชียงใหม่","ตรัง","ตราด","ตาก","นครนายก",
+    "นครปฐม","นครพนม","นครราชสีมา","นครศรีธรรมราช","นครสวรรค์","นนทบุรี","นราธิวาส","น่าน","บึงกาฬ",
+    "บุรีรัมย์","ปทุมธานี","ประจวบคีรีขันธ์","ปราจีนบุรี","ปัตตานี","พระนครศรีอยุธยา","พะเยา","พังงา",
+    "พัทลุง","พิจิตร","พิษณุโลก","เพชรบุรี","เพชรบูรณ์","แพร่","ภูเก็ต","มหาสารคาม","มุกดาหาร",
+    "แม่ฮ่องสอน","ยโสธร","ยะลา","ร้อยเอ็ด","ระนอง","ระยอง","ราชบุรี","ลพบุรี","ลำปาง","ลำพูน","เลย",
+    "ศรีสะเกษ","สกลนคร","สงขลา","สตูล","สมุทรปราการ","สมุทรสงคราม","สมุทรสาคร","สระแก้ว","สระบุรี",
+    "สิงห์บุรี","สุโขทัย","สุพรรณบุรี","สุราษฎร์ธานี","สุรินทร์","หนองคาย","หนองบัวลำภู","อ่างทอง",
+    "อำนาจเจริญ","อุดรธานี","อุตรดิตถ์","อุทัยธานี","อุบลราชธานี"];
+
+  function levRatio(a, b) {
+    const m = a.length, n = b.length;
+    if (!m || !n) return 0;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++)
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return 1 - prev[n] / Math.max(m, n);
+  }
+
+  function matchProvince(text, cutoff = 0.55) {
+    const t = text.replace(/[^฀-๿]/g, "").replace(/[๐-๙]/g, "");
+    if (t.length < 2) return [null, 0];
+    for (const p of PROVINCES) if (t.includes(p) || (t.length >= 4 && p.includes(t))) return [p, 1];
+    let best = null, bestR = 0;
+    for (const p of PROVINCES) { const r = levRatio(t, p); if (r > bestR) { best = p; bestR = r; } }
+    return bestR >= cutoff ? [best, bestR] : [null, 0];
+  }
+
+  const thaiDigits = s => s.replace(/[๐-๙]/g, d => "๐๑๒๓๔๕๖๗๘๙".indexOf(d));
+
+  function parseThaiPlate(lines) {
+    lines = lines.map(l => thaiDigits(l).trim()).filter(Boolean);
+    let province = null, provIdx = -1, provScore = 0;
+    lines.forEach((l, i) => {
+      const [p, s] = matchProvince(l);
+      if (p && s > provScore) { province = p; provIdx = i; provScore = s; }
+    });
+    let prefix = "", number = "";
+    lines.forEach((l, i) => {
+      let rest = l;
+      if (i === provIdx) {
+        // บรรทัดเดียวที่มีทั้งหมวด/เลข/จังหวัด เช่น "1กข 123 เชียงใหม่" -> ตัดชื่อจังหวัดออกแล้วอ่านต่อ
+        const compact = rest.replace(/\s+/g, "");
+        if (!compact.includes(province)) return;
+        rest = l.replace(new RegExp(province.split("").join("\\s*")), " ");
+      }
+      if (!prefix) {
+        const m = rest.match(/\d?\s*[ก-ฮ](?:\s?[ก-ฮ]){0,2}/);
+        if (m) { prefix = m[0].replace(/\s/g, ""); rest = rest.slice(0, m.index) + " " + rest.slice(m.index + m[0].length); }
+      }
+      const nums = rest.replace(/(\d)\s+(?=\d)/g, "$1").match(/\d{1,4}/g);
+      if (nums) number = nums[nums.length - 1];
+    });
+    const text = [prefix, number, province].filter(Boolean).join(" ");
+    return { prefix, number, province: province || "", text };
+  }
+  const looksLikePlate = p => !!p.number && !!(p.prefix || p.province);
+  // เข้มกว่า: ใช้กับกรอบที่เดาด้วยวิธีสำรอง (ไม่ใช่โมเดล) — หมวดต้องมีพยัญชนะ >= 2 ตัว หรืออ่านจังหวัดได้
+  const strictPlate = p => !!p.number &&
+    ((p.prefix || "").replace(/[^ก-ฮ]/g, "").length >= 2 || !!p.province);
+
+  // ---------- ถอดผล YOLO ONNX ----------
+  //  YOLOv8/11 : [1, 4+nc, N]   (cx,cy,w,h,คะแนนแต่ละคลาส) ต้องทำ NMS
+  //  YOLO26 / end-to-end : [1, N, 6]  (x1,y1,x2,y2,คะแนน,คลาส) ไม่ต้องทำ NMS
+  function decodeYolo(data, dims, conf, scale, padX, padY, W, H) {
+    if (dims.length === 3 && dims[2] === 6 && dims[1] > 6) {
+      const out = [];
+      for (let i = 0; i < dims[1]; i++) {
+        const o = i * 6, sc = data[o + 4];
+        if (sc < conf) continue;
+        const b = [(data[o] - padX) / scale, (data[o + 1] - padY) / scale,
+                   (data[o + 2] - padX) / scale, (data[o + 3] - padY) / scale];
+        out.push({ box: clip(b, W, H), cls: Math.round(data[o + 5]), conf: sc });
+      }
+      return out.sort((a, b) => b.conf - a.conf);
+    }
+    const C = dims[1], N = dims[2], nc = C - 4, boxes = [];
+    for (let i = 0; i < N; i++) {
+      let best = 0, cls = -1;
+      for (let c = 0; c < nc; c++) { const s = data[(4 + c) * N + i]; if (s > best) { best = s; cls = c; } }
+      if (best < conf) continue;
+      const cx = data[i], cy = data[N + i], bw = data[2 * N + i], bh = data[3 * N + i];
+      const b = [(cx - bw / 2 - padX) / scale, (cy - bh / 2 - padY) / scale,
+                 (cx + bw / 2 - padX) / scale, (cy + bh / 2 - padY) / scale];
+      boxes.push({ box: clip(b, W, H), cls, conf: best });
+    }
+    boxes.sort((a, b) => b.conf - a.conf);
+    const keep = [];
+    for (const b of boxes) if (keep.every(k => k.cls !== b.cls || iou(k.box, b.box) < 0.45)) keep.push(b);
+    return keep;
+  }
+
+  // ---------- จับคู่ป้ายกับนักเรียน ----------
+  const normPrefix = s => thaiDigits(String(s || "")).replace(/[^0-9ก-ฮ]/g, "");
+  const normNumber = s => String(+thaiDigits(String(s || "")).replace(/\D/g, "") || "");
+  const plateKey = (prefix, number) => {
+    const p = normPrefix(prefix), n = normNumber(number);
+    return p && n ? p + "-" + n : "";
+  };
+  // คืน {student, exact} หรือ null   exact=false = หมวดต่างไป 1 ตัว (OCR อาจอ่านเพี้ยน)
+  function matchStudent(parsed, students) {
+    if (!parsed || !parsed.number) return null;
+    const p = normPrefix(parsed.prefix), n = normNumber(parsed.number);
+    const sameNum = students.filter(s => normNumber(s.number) === n && normPrefix(s.prefix));
+    if (!sameNum.length) return null;
+    const exact = sameNum.filter(s => normPrefix(s.prefix) === p);
+    if (exact.length) {
+      const byProv = parsed.province ? exact.find(s => s.province === parsed.province) : null;
+      return { student: byProv || exact[0], exact: true };
+    }
+    if (!p) return null;
+    let best = null, bestR = 0;
+    for (const s of sameNum) {
+      const r = levRatio(p, normPrefix(s.prefix));
+      if (r > bestR) { best = s; bestR = r; }
+    }
+    return best && bestR >= 0.6 ? { student: best, exact: false } : null;
+  }
+
+  // รวมผลจากหลายส่วนภาพ (tiles): ตัดกรอบซ้อนของคลาสเดียวกัน และกรอบที่ถูกตัดขอบซึ่งอยู่ในกรอบใหญ่กว่า
+  function mergeDetections(dets, iouTh = 0.5, containTh = 0.75) {
+    dets = dets.slice().sort((a, b) => b.score - a.score);
+    const keep = [];
+    for (const d of dets) {
+      const dup = keep.some(k => k.cls === d.cls &&
+        (iou(k.box, d.box) > iouTh || overlapRatio(d.box, k.box) > containTh || overlapRatio(k.box, d.box) > containTh));
+      if (!dup) keep.push(d);
+    }
+    return keep;
+  }
+  // แบ่งภาพเป็น 2x2 ส่วน ซ้อนกัน 20%
+  function tileGrid(W, H, n = 2, overlap = 0.2) {
+    const tw = W / (n - (n - 1) * overlap), th = H / (n - (n - 1) * overlap), out = [];
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      const x = Math.round(c * tw * (1 - overlap)), y = Math.round(r * th * (1 - overlap));
+      out.push([x, y, Math.min(W, Math.round(x + tw)), Math.min(H, Math.round(y + th))]);
+    }
+    return out;
+  }
+
+  return { matchHelmets, mergeDetections, tileGrid, plateKey, matchStudent, normPrefix, normNumber,
+           iou, overlapRatio, clip, expand, headRegion, assignRiders, helmetStatus, otsu,
+           plateCandidates, parseThaiPlate, looksLikePlate, strictPlate, matchProvince, decodeYolo, PROVINCES };
+})();
+if (typeof module !== "undefined") module.exports = Core;
+</script>
+
+<!-- ======================================================================
+     APP
+     ====================================================================== -->
+<script>
+const CDN = {
+  tf: "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js",
+  coco: "https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js",
+  ort: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js",
+  ortGpu: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js",
+  ortWasm: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/",
+  tess: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js",
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const COLORS = { ok:"#22C55E", bad:"#EF4444", unk:"#F59E0B", moto:"#3B82F6", plate:"#A855F7" };
+// ปุ่มสลับธีม (จำค่าไว้)
+$("btnTheme").onclick = () => {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("helmetPlate.theme.v1", t); } catch (_) {}
+};
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    if ([...document.scripts].some(s => s.src === src)) return res();
+    const s = document.createElement("script"); s.src = src;
+    s.onload = res; s.onerror = () => rej(new Error("โหลดไม่ได้: " + src));
+    document.head.appendChild(s);
+  });
+}
+function badge(id, state, text) {   // จุดสีบอกสถานะ (ไม่ใช้สัญลักษณ์/อีโมจิในข้อความ)
+  const b = $(id); b.className = "badge " + state; b.textContent = String(text);
+}
+function msg(t) { $("msg").textContent = t; }
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+const S = {
+  coco: null, helmet: null, plate: null, ocr: null, ocrLoading: false,
+  source: null, kind: null, stream: null, running: false, busy: false,
+  motoTracks: [], nextId: 1, freePlates: [], frame: 0, personTracks: [], nextPid: 1,
+  violations: [], plates: [], seenPlates: new Set(),
+  ocrQueue: [], ocrBusy: false, fpsT: performance.now(), fpsN: 0,
+};
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+const work = document.createElement("canvas"), wctx = work.getContext("2d", { willReadFrequently: true });
+
+// ---------------------------------------------------------------------------
+// โหลดตัวตรวจคน/รถ
+// ---------------------------------------------------------------------------
+(async () => {
+  try {
+    badge("b-coco", "load", "ตัวตรวจคน/รถ");
+    await loadScript(CDN.tf); await loadScript(CDN.coco);
+    S.coco = await getCocoSsd();
+    badge("b-coco", "on", "ตัวตรวจคน/รถ");
+    $("empty").innerHTML = "กด “เปิดเว็บแคม” หรือเลือกรูป/คลิป";
+    $("btnCam").disabled = false;
+    listCameras();
+  } catch (e) {
+    badge("b-coco", "off", "ตัวตรวจคน/รถ");
+    $("empty").innerHTML = "โหลดตัวตรวจจับไม่สำเร็จ<br>ตรวจสอบอินเทอร์เน็ต แล้วรีเฟรชหน้า";
+    msg(e.message);
+  }
+})();
+
+const cocoCache = {};
+async function getCocoSsd() {
+  const base = $("modeSel").value === "fast" ? "lite_mobilenet_v2" : "mobilenet_v2";
+  if (!cocoCache[base]) cocoCache[base] = cocoSsd.load({ base });
+  return cocoCache[base];
+}
+$("modeSel").onchange = async () => {
+  if (S.yoloCoco || typeof cocoSsd === "undefined") return;
+  badge("b-coco", "load", "ตัวตรวจคน/รถ");
+  S.coco = await getCocoSsd();
+  badge("b-coco", "on", "ตัวตรวจคน/รถ");
+};
+$("resSel").onchange = () => { if (S.kind === "camera") $("btnCam").click(); };
+
+async function listCameras() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+    const sel = $("camSel"), cur = sel.value;
+    sel.innerHTML = '<option value="">กล้องเริ่มต้น</option>' +
+      devs.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || "กล้อง " + (i + 1))}</option>`).join("");
+    sel.value = cur;
+  } catch (e) { /* ไม่รองรับ */ }
+}
+
+// ---------------------------------------------------------------------------
+// โมเดล ONNX (หมวก / ป้าย)
+// ---------------------------------------------------------------------------
+async function loadOnnx(file) {
+  // ลองใช้การ์ดจอ (WebGPU) ก่อน ถ้าเครื่อง/เบราว์เซอร์ไม่รองรับ ค่อยใช้ CPU (WASM)
+  if (typeof ort === "undefined") {
+    if (navigator.gpu) { try { await loadScript(CDN.ortGpu); } catch (_) {} }
+    if (typeof ort === "undefined") await loadScript(CDN.ort);
+  }
+  ort.env.wasm.wasmPaths = CDN.ortWasm;
+  const buf = file instanceof ArrayBuffer ? file : await file.arrayBuffer();
+  let session = null, device = "CPU";
+  if (navigator.gpu) {
+    try { session = await ort.InferenceSession.create(buf, { executionProviders: ["webgpu"] }); device = "GPU"; }
+    catch (e) { console.warn("WebGPU ใช้ไม่ได้ -> CPU", e); }
+  }
+  if (!session) session = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  return { session, inp: session.inputNames[0], size: 640, device };
+}
+
+// ---------------------------------------------------------------------------
+// Roboflow API (ตรวจหมวกบนเซิร์ฟเวอร์ของ Roboflow)
+// ---------------------------------------------------------------------------
+const RF = {
+  KEY_STORE: "helmetPlate.rfKey.v1", MODEL_STORE: "helmetPlate.rfModel.v1",
+  busy: false, last: 0, dets: [], detsAt: 0, calls: 0, err: "",
+  enabled() { return document.querySelector('input[name="helmetSrc"]:checked').value === "api"; },
+  ready() { return this.enabled() && $("rfModel").value.trim() && $("rfKey").value.trim(); },
+};
+function nameToStatus(name) {
+  const n = String(name).toLowerCase().replace(/[-_]/g, " ");
+  if (/(^|\s)no(\s|$)|without|nohelmet|not |bare|ไม่/.test(n)) return false;
+  if (n.includes("helmet") || n.includes("หมวก") || n.includes("สวม")) return true;
+  return null;
+}
+async function rfInfer(srcCanvas, scale) {
+  const model = $("rfModel").value.trim().replace(/^\/+|\/+$/g, "");
+  const key = $("rfKey").value.trim();
+  const b64 = srcCanvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+  const conf = Math.round(+$("optConf").value * 100);
+  const url = `https://serverless.roboflow.com/${model}?confidence=${conf}&overlap=30`;
+  let r;
+  try {
+    r = await fetch(url, { method: "POST", body: b64,
+      headers: { "Authorization": "Bearer " + key, "Content-Type": "application/x-www-form-urlencoded" } });
+  } catch (e) {
+    // บางเครือข่าย/เบราว์เซอร์ไม่ยอมส่ง header Authorization -> ส่ง key ทาง query แทน
+    r = await fetch(url + "&api_key=" + encodeURIComponent(key), { method: "POST", body: b64,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  }
+  RF.calls++;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status));
+  return (j.predictions || []).map(p => ({
+    box: [(p.x - p.width / 2) / scale, (p.y - p.height / 2) / scale, (p.x + p.width / 2) / scale, (p.y + p.height / 2) / scale],
+    ok: nameToStatus(p.class), conf: p.confidence, name: p.class,
+  })).filter(d => d.ok !== null);
+}
+// ส่งภาพแบบไม่รอ (ภาพสดไม่สะดุด) แล้วเก็บผลล่าสุดไว้ใน RF.dets
+function rfMaybeSend(src, W, H) {
+  const now = performance.now();
+  if (RF.busy || now - RF.last < +$("rfEvery").value) return;
+  RF.busy = true; RF.last = now;
+  const k = Math.min(1, 1024 / Math.max(W, H));
+  const c = document.createElement("canvas");
+  c.width = Math.round(W * k); c.height = Math.round(H * k);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  rfInfer(c, k).then(d => { RF.dets = d; RF.detsAt = performance.now(); RF.err = "";
+                            $("rfStatus").textContent = `ส่งแล้ว ${RF.calls} ภาพ`; })
+    .catch(e => { RF.err = e.message; $("rfStatus").textContent = "ผิดพลาด: " + e.message; badge("b-helmet", "off", "Roboflow API"); })
+    .finally(() => { RF.busy = false; });
+}
+function rfCurrentDets() {
+  // ผลเก่ากว่า 3 วินาทีถือว่าใช้ไม่ได้แล้ว (คนขยับไปแล้ว)
+  return performance.now() - RF.detsAt < 3000 ? RF.dets : [];
+}
+function updateHelmetSrcUI() {
+  const api = RF.enabled();
+  document.querySelectorAll(".src-api").forEach(e => e.style.display = api ? "" : "none");
+  document.querySelectorAll(".src-onnx").forEach(e => e.style.display = api ? "none" : "");
+  const on = api ? RF.ready() : !!S.helmet;
+  badge("b-helmet", on ? "on" : "off", (api ? "Roboflow API" : "โมเดลหมวก"));
+  $("warn").style.display = on || !doHelmet() ? "none" : "";
+}
+(() => {
+  try {
+    $("rfModel").value = localStorage.getItem(RF.MODEL_STORE) || "";
+    const k = localStorage.getItem(RF.KEY_STORE);
+    if (k) { $("rfKey").value = k; $("rfRemember").checked = true;
+             document.querySelector('input[name="helmetSrc"][value="api"]').checked = true; }
+  } catch (_) {}
+  const saveRf = () => {
+    try {
+      localStorage.setItem(RF.MODEL_STORE, $("rfModel").value.trim());
+      if ($("rfRemember").checked) localStorage.setItem(RF.KEY_STORE, $("rfKey").value.trim());
+      else localStorage.removeItem(RF.KEY_STORE);
+    } catch (_) {}
+    updateHelmetSrcUI();
+  };
+  ["rfModel", "rfKey"].forEach(id => $(id).addEventListener("input", saveRf));
+  $("rfRemember").onchange = saveRf;
+  document.querySelectorAll('input[name="helmetSrc"]').forEach(r => r.onchange = updateHelmetSrcUI);
+  $("rfTest").onclick = async () => {
+    if (!RF.ready()) { $("rfStatus").textContent = "ใส่ Model ID และ API Key ก่อน"; return; }
+    $("rfStatus").textContent = "กำลังทดสอบ...";
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const x = c.getContext("2d"); x.fillStyle = "#888"; x.fillRect(0, 0, 64, 64);
+    try { await rfInfer(c, 1); $("rfStatus").textContent = "เชื่อมต่อได้"; updateHelmetSrcUI(); }
+    catch (e) { $("rfStatus").textContent = "ผิดพลาด: " + e.message + " (เช็ก Model ID / API Key)"; }
+  };
+  updateHelmetSrcUI();
+})();
+
+Object.defineProperty(S, "helmetNames", { get: () => $("helmetClasses").value.split(",").map(x => x.trim()) });
+function helmetClassMap() {
+  return $("helmetClasses").value.split(",").map(s => s.trim().toLowerCase()).map(n => {
+    const x = n.replace(/[-_]/g, " ");
+    if (/(^|\s)no(\s|$)|without|nohelmet|bare|^head$/.test(x)) return false;
+    if (x.includes("helmet")) return true;
+    return null;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// โมเดล: โหลด + จำไว้ในเบราว์เซอร์ (IndexedDB) เปิดหน้าเว็บครั้งหน้าโหลดเองอัตโนมัติ
+// ---------------------------------------------------------------------------
+const ModelStore = {
+  db: null,
+  open() {
+    if (this.db) return this.db;
+    this.db = new Promise((res, rej) => {
+      const r = indexedDB.open("motoguard", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("models");
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    return this.db;
+  },
+  async tx(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction("models", mode), st = t.objectStore("models"), req = fn(st);
+      t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error);
+    });
+  },
+  get(k) { return this.tx("readonly", st => st.get(k)).catch(() => null); },
+  put(k, v) { return this.tx("readwrite", st => st.put(v, k)); },
+  del(k) { return this.tx("readwrite", st => st.delete(k)).catch(() => null); },
+};
+const MODEL_KINDS = {
+  helmet: { file: "helmet.onnx", badge: "b-helmet", label: "โมเดลหมวก", nameEl: "helmetName" },
+  plate:  { file: "plate.onnx",  badge: "b-plate",  label: "โมเดลป้าย",  nameEl: "plateName"  },
+  coco:   { file: "yolov8s.onnx", badge: "b-coco",  label: "YOLO คน/รถ", nameEl: "cocoName"   },
+};
+// kind: helmet | plate | coco   from: "file" (ผู้ใช้เลือก) | "memory" (จำไว้) | "folder" (ไฟล์ข้างหน้าเว็บ)
+async function useModel(kind, buf, name, from) {
+  const k = MODEL_KINDS[kind];
+  badge(k.badge, "load", k.label);
+  try {
+    if (from === "file") {
+      try { await ModelStore.put(kind, { name, buf: buf.slice(0), at: Date.now() }); } catch (e) { console.warn("จำโมเดลไม่ได้", e); }
+    }
+    const m = await loadOnnx(buf);
+    if (kind === "helmet") S.helmet = m; else if (kind === "plate") S.plate = m; else S.yoloCoco = m;
+    const where = from === "memory" ? " · จำไว้แล้ว" : from === "folder" ? " · โหลดจากโฟลเดอร์เว็บ" : " · จำไว้แล้ว";
+    $(k.nameEl).textContent = `${name} (${m.device === "GPU" ? "การ์ดจอ" : "CPU"}${where})`;
+    if (kind === "helmet") updateHelmetSrcUI();
+    else badge(k.badge, "on", k.label);
+    if (kind === "coco") $("btnCam").disabled = false;
+    if (from === "file") msg(`โหลด${k.label}แล้ว — ครั้งหน้าเปิดหน้าเว็บจะโหลดให้เอง`);
+    return true;
+  } catch (err) {
+    if (kind === "helmet") { S.helmet = null; updateHelmetSrcUI(); }
+    else if (kind === "plate") { S.plate = null; badge("b-plate", "off", "ป้าย (สำรอง)"); }
+    else { S.yoloCoco = null; badge("b-coco", S.coco ? "on" : "off", "ตัวตรวจคน/รถ"); }
+    msg(`โหลด${k.label}ไม่ได้: ` + err.message);
+    return false;
+  }
+}
+const pickFile = (kind) => async e => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = "";
+  await useModel(kind, await f.arrayBuffer(), f.name, "file");
+};
+$("fileHelmet").onchange = pickFile("helmet");
+$("filePlate").onchange = pickFile("plate");
+$("fileCoco").onchange = pickFile("coco");
+$("btnForget").onclick = async () => {
+  for (const k of Object.keys(MODEL_KINDS)) await ModelStore.del(k);
+  $("forgetMsg").textContent = "ล้างแล้ว — ครั้งหน้าต้องเลือกไฟล์ใหม่";
+};
+// เปิดหน้าเว็บ: ใช้โมเดลที่จำไว้ ถ้าไม่มีและเปิดผ่านเว็บไซต์ (เช่น GitHub Pages) ลองหาไฟล์ชื่อมาตรฐานข้าง index.html
+(async () => {
+  for (const kind of Object.keys(MODEL_KINDS)) {
+    const saved = await ModelStore.get(kind);
+    if (saved && saved.buf) { await useModel(kind, saved.buf, saved.name, "memory"); continue; }
+    if (location.protocol.startsWith("http")) {
+      try {
+        const r = await fetch(MODEL_KINDS[kind].file, { cache: "force-cache" });
+        if (r.ok) await useModel(kind, await r.arrayBuffer(), MODEL_KINDS[kind].file, "folder");
+      } catch (_) {}
+    }
+  }
+})();
+
+// ---------------------------------------------------------------------------
+// จำค่าตั้งต่าง ๆ (โหมด ความละเอียด ความมั่นใจ ฯลฯ)
+// ---------------------------------------------------------------------------
+(() => {
+  const KEY = "helmetPlate.settings.v1";
+  const ids = ["modeSel", "resSel", "optConf", "optScan", "optOcr", "helmetClasses", "rfEvery", "optFace"];
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (_) {}
+  for (const id of ids) {
+    const el = $(id); if (!el || !(id in saved)) continue;
+    if (el.type === "checkbox") el.checked = !!saved[id]; else el.value = saved[id];
+  }
+  if (saved.helmetSrc) { const r = document.querySelector(`input[name="helmetSrc"][value="${saved.helmetSrc}"]`); if (r) r.checked = true; }
+  $("confVal").textContent = (+$("optConf").value).toFixed(2);
+  const save = () => {
+    const o = {};
+    for (const id of ids) { const el = $(id); if (el) o[id] = el.type === "checkbox" ? el.checked : el.value; }
+    o.helmetSrc = document.querySelector('input[name="helmetSrc"]:checked').value;
+    try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (_) {}
+  };
+  ids.forEach(id => $(id) && $(id).addEventListener("change", save));
+  $("optConf").addEventListener("input", save);
+  document.querySelectorAll('input[name="helmetSrc"]').forEach(r => r.addEventListener("change", save));
+})();
+
+$("optConf").oninput = () => $("confVal").textContent = (+$("optConf").value).toFixed(2);
+
+async function runYolo(model, src, W, H, conf) {
+  const n = model.size, scale = Math.min(n / W, n / H);
+  const nw = Math.round(W * scale), nh = Math.round(H * scale);
+  const padX = Math.floor((n - nw) / 2), padY = Math.floor((n - nh) / 2);
+  work.width = n; work.height = n;
+  wctx.fillStyle = "rgb(114,114,114)"; wctx.fillRect(0, 0, n, n);
+  wctx.drawImage(src, padX, padY, nw, nh);
+  const px = wctx.getImageData(0, 0, n, n).data, area = n * n;
+  const t = new Float32Array(3 * area);
+  for (let i = 0; i < area; i++) {
+    t[i] = px[i * 4] / 255; t[area + i] = px[i * 4 + 1] / 255; t[2 * area + i] = px[i * 4 + 2] / 255;
+  }
+  const out = await model.session.run({ [model.inp]: new ort.Tensor("float32", t, [1, 3, n, n]) });
+  const o = out[model.session.outputNames[0]];
+  return Core.decodeYolo(o.data, o.dims, conf, scale, padX, padY, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// OCR
+// ---------------------------------------------------------------------------
+async function ensureOcr() {
+  if (S.ocr || S.ocrLoading || !$("optOcr").checked) return;
+  S.ocrLoading = true;
+  badge("b-ocr", "load", "OCR (กำลังโหลดภาษาไทย)");
+  try {
+    await loadScript(CDN.tess);
+    S.ocr = await Tesseract.createWorker(["tha", "eng"]);
+    await S.ocr.setParameters({ tessedit_pageseg_mode: "6" });
+    badge("b-ocr", "on", "OCR");
+  } catch (e) { badge("b-ocr", "off", "OCR"); msg("โหลด OCR ไม่ได้: " + e.message); }
+  S.ocrLoading = false;
+}
+
+function cropCanvas(src, box, upscaleTo = 0) {
+  const w = box[2] - box[0], h = box[3] - box[1];
+  const k = upscaleTo ? Math.max(1, upscaleTo / h) : 1;
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  const x = c.getContext("2d");
+  x.imageSmoothingQuality = "high";
+  x.drawImage(src, box[0], box[1], w, h, 0, 0, c.width, c.height);
+  return c;
+}
+
+function preprocessPlate(c) {
+  // ขาวดำ -> ยืดคอนทราสต์ (ตัดค่าสุดโต่ง 2%) -> เพิ่มความคม (unsharp)
+  const x = c.getContext("2d"), w = c.width, h = c.height;
+  const d = x.getImageData(0, 0, w, h), p = d.data, n = w * h;
+  const g = new Float32Array(n), hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) {
+    g[i] = 0.299 * p[i * 4] + 0.587 * p[i * 4 + 1] + 0.114 * p[i * 4 + 2];
+    hist[g[i] | 0]++;
+  }
+  let lo = 0, hi = 255, acc = 0;
+  for (; lo < 255; lo++) { acc += hist[lo]; if (acc > n * 0.02) break; }
+  for (acc = 0; hi > 0; hi--) { acc += hist[hi]; if (acc > n * 0.02) break; }
+  const r = Math.max(1, hi - lo);
+  for (let i = 0; i < n; i++) g[i] = Math.max(0, Math.min(255, (g[i] - lo) * 255 / r));
+  // unsharp mask 3x3
+  const out = new Float32Array(n);
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+    const i = y * w + xx;
+    if (!y || !xx || y === h - 1 || xx === w - 1) { out[i] = g[i]; continue; }
+    const blur = (g[i - w - 1] + g[i - w] + g[i - w + 1] + g[i - 1] + g[i] + g[i + 1] + g[i + w - 1] + g[i + w] + g[i + w + 1]) / 9;
+    out[i] = g[i] + 1.2 * (g[i] - blur);
+  }
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Math.min(255, out[i]));
+    p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = v;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+
+function queueOcr(src, box, target) {
+  if (!$("optOcr").checked) return;
+  ensureOcr();
+  if (!S.ocr || target.ocrPending) return;
+  if (S.ocrQueue.length > 3) return;
+  target.ocrPending = true;
+  const pad = Core.expand(box, 0.06, 0.08, src.videoWidth || src.naturalWidth || 1e9, src.videoHeight || src.naturalHeight || 1e9);
+  const img = preprocessPlate(cropCanvas(src, pad, 320));
+  const raw = cropCanvas(src, box);
+  S.ocrQueue.push({ img, raw, target });
+  pumpOcr();
+}
+
+async function pumpOcr() {
+  if (S.ocrBusy || !S.ocrQueue.length || !S.ocr) return;
+  S.ocrBusy = true;
+  const job = S.ocrQueue.shift();
+  try {
+    const r = await S.ocr.recognize(job.img);
+    const lines = r.data.text.split("\n").map(s => s.trim()).filter(Boolean);
+    const parsed = Core.parseThaiPlate(lines);
+    const conf = (r.data.confidence || 0) / 100;
+    const t = job.target;
+    t.lastOcr = S.frame;
+    const valid = t.fromModel ? (Core.looksLikePlate(parsed) || !!parsed.text) : Core.strictPlate(parsed);
+    if (valid && conf >= (t.conf || 0) * 0.9) {
+      t.text = parsed.text; t.conf = conf; t.parsed = parsed;
+      logPlate(parsed, conf, job.raw.toDataURL("image/jpeg", 0.85), t.source || "scan");
+    }
+  } catch (e) { console.warn(e); }
+  job.target.ocrPending = false;
+  S.ocrBusy = false;
+  pumpOcr();
+}
+
+// ---------------------------------------------------------------------------
+// แหล่งภาพ
+// ---------------------------------------------------------------------------
+function stopSource() {
+  S.running = false;
+  if (S.stream) { S.stream.getTracks().forEach(t => t.stop()); S.stream = null; }
+  if (S.kind === "video" && S.source) { S.source.pause(); URL.revokeObjectURL(S.source.src); }
+  S.source = null; S.kind = null;
+  $("btnStop").disabled = true;
+}
+function resetTracking() { S.motoTracks = []; S.freePlates = []; S.personTracks = []; S.frame = 0; }
+
+$("btnCam").onclick = async () => {
+  stopSource(); resetTracking();
+  try {
+    const id = $("camSel").value;
+    const [rw, rh] = $("resSel").value.split("x").map(Number);
+    const video = { width: { ideal: rw }, height: { ideal: rh }, frameRate: { ideal: 30 } };
+    if (id) video.deviceId = { exact: id };
+    S.stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    const tr = S.stream.getVideoTracks()[0];
+    try { await tr.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (_) {}
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.srcObject = S.stream;
+    await v.play();
+    S.source = v; S.kind = "camera";
+    listCameras();
+    start();
+    const got = `${v.videoWidth}×${v.videoHeight}`;
+    msg(`กำลังตรวจจับจากเว็บแคม · ความละเอียดจริง ${got}` +
+        (v.videoWidth < rw ? " (กล้องตัวนี้ให้ได้สูงสุดเท่านี้)" : ""));
+  } catch (e) {
+    msg("เปิดกล้องไม่ได้: " + (e.name === "NotAllowedError" ? "ไม่ได้อนุญาตให้ใช้กล้อง (กดไอคอนกล้องที่แถบที่อยู่เว็บ)" : e.message));
+  }
+};
+$("btnStop").onclick = () => { stopSource(); msg("หยุดแล้ว"); };
+
+$("fileMedia").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = "";
+  stopSource(); resetTracking();
+  const url = URL.createObjectURL(f);
+  if (f.type.startsWith("image/")) {
+    const img = new Image(); img.src = url; await img.decode();
+    S.source = img; S.kind = "image";
+    msg("ตรวจรูป " + f.name + (S.ocr || !$("optOcr").checked ? "" : " (กำลังเตรียม OCR...)"));
+  } else {
+    const v = document.createElement("video");
+    v.src = url; v.muted = true; v.playsInline = true;
+    await v.play();
+    v.onended = () => { S.running = false; $("btnStop").disabled = true; msg("คลิปจบแล้ว"); };
+    S.source = v; S.kind = "video";
+    msg("ตรวจคลิป " + f.name);
+  }
+  start();
+};
+
+// ใช้ function (ถูกยกขึ้นไปประกาศก่อน) เพราะโค้ดส่วนบนเรียกใช้ตั้งแต่ตอนโหลดหน้า
+function task() { return $("taskSel").value; }
+function doHelmet() { return task() !== "plate"; }
+function doPlate() { return task() !== "helmet"; }
+try { const v = localStorage.getItem("helmetPlate.task.v1"); if (v) $("taskSel").value = v; } catch (_) {}
+$("taskSel").onchange = () => {
+  try { localStorage.setItem("helmetPlate.task.v1", task()); } catch (_) {}
+  if (doPlate() && $("optOcr").checked && S.running) ensureOcr();
+  S.freePlates = [];
+  applyTaskUI();
+};
+// ปุ่มเปิด/ปิดโหมดทดสอบ (ผูกกับช่องติ๊กใน ตั้งค่าโมเดล และจำค่าไว้)
+function syncTestBtn() {
+  const on = $("optAllPersons").checked;
+  $("btnTestTxt").textContent = "โหมดทดสอบ: " + (on ? "เปิด" : "ปิด");
+  $("btnTest").classList.toggle("testOn", on);
+  $("btnTest").style.display = doHelmet() ? "" : "none";
+  try { localStorage.setItem("helmetPlate.testMode.v1", on ? "1" : "0"); } catch (_) {}
+}
+try { $("optAllPersons").checked = localStorage.getItem("helmetPlate.testMode.v1") === "1"; } catch (_) {}
+$("btnTest").onclick = () => { $("optAllPersons").checked = !$("optAllPersons").checked; syncTestBtn(); };
+$("optAllPersons").addEventListener("change", syncTestBtn);
+
+function applyTaskUI() {
+  document.querySelectorAll(".stat")[1].style.opacity = doHelmet() ? 1 : 0.35;
+  document.querySelectorAll(".stat")[2].style.opacity = doPlate() ? 1 : 0.35;
+  if (!doHelmet()) { $("s-vio").textContent = "–"; $("warn").style.display = "none"; }
+  else updateHelmetSrcUI();
+  if (!doPlate()) $("s-plate").textContent = "–";
+  syncTestBtn();
+}
+applyTaskUI();
+
+function start() {
+  $("empty").style.display = "none"; canvas.style.display = "block";
+  $("btnStop").disabled = false;
+  S.running = true; S.fpsT = performance.now(); S.fpsN = 0;
+  if ($("optOcr").checked && doPlate()) ensureOcr();
+  loop();
+}
+
+async function loop() {
+  if (!S.running) return;
+  if (!S.busy) {
+    S.busy = true;
+    try { await processFrame(); } catch (e) { console.error(e); msg("ผิดพลาด: " + e.message); }
+    S.busy = false;
+  }
+  if (S.kind === "image") setTimeout(loop, 400);   // ภาพนิ่ง: วาดซ้ำเพื่อแสดงผล OCR ที่ตามมา
+  else requestAnimationFrame(loop);
+}
+
+// ---------------------------------------------------------------------------
+// ประมวลผล 1 เฟรม
+// ---------------------------------------------------------------------------
+function grayOf(src, box, maxW = 640) {
+  const w = box[2] - box[0], h = box[3] - box[1];
+  const k = Math.min(1, maxW / w), cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+  work.width = cw; work.height = ch;
+  wctx.drawImage(src, box[0], box[1], w, h, 0, 0, cw, ch);
+  const p = wctx.getImageData(0, 0, cw, ch).data, g = new Uint8Array(cw * ch);
+  for (let i = 0; i < g.length; i++) g[i] = (p[i * 4] * 77 + p[i * 4 + 1] * 150 + p[i * 4 + 2] * 29) >> 8;
+  return { g, cw, ch, k };
+}
+function fallbackPlates(src, region, opt) {
+  const { g, cw, ch, k } = grayOf(src, region);
+  return Core.plateCandidates(g, cw, ch, opt).map(c => ({
+    score: c.score,
+    box: [region[0] + c.box[0] / k, region[1] + c.box[1] / k, region[0] + c.box[2] / k, region[1] + c.box[3] / k],
+  }));
+}
+
+// ตรวจคน/รถ: YOLO (ถ้ามี) หรือ COCO-SSD; โหมดละเอียด = ตรวจทั้งภาพ + 4 ส่วนย่อยแล้วรวมผล
+const tileCanvas = document.createElement("canvas"), tctx = tileCanvas.getContext("2d");
+async function detectPeopleBikes(src, W, H, conf) {
+  const fine = $("modeSel").value === "fine";
+  const regions = [[0, 0, W, H], ...(fine ? Core.tileGrid(W, H, 2, 0.2) : [])];
+  const all = [];
+  for (const r of regions) {
+    const rw = r[2] - r[0], rh = r[3] - r[1];
+    let input = src;
+    if (r !== regions[0]) {
+      tileCanvas.width = rw; tileCanvas.height = rh;
+      tctx.drawImage(src, r[0], r[1], rw, rh, 0, 0, rw, rh);
+      input = tileCanvas;
+    }
+    if (S.yoloCoco) {
+      for (const d of await runYolo(S.yoloCoco, input, rw, rh, conf * 0.8)) {
+        const cls = d.cls === 0 ? "person" : d.cls === 3 ? "motorcycle" : null;
+        if (cls) all.push({ cls, score: d.conf, box: [d.box[0] + r[0], d.box[1] + r[1], d.box[2] + r[0], d.box[3] + r[1]] });
+      }
+    } else {
+      for (const d of await S.coco.detect(input, 40, conf * 0.8)) {
+        if (d.class !== "person" && d.class !== "motorcycle") continue;
+        all.push({ cls: d.class, score: d.score,
+                   box: [d.bbox[0] + r[0], d.bbox[1] + r[1], d.bbox[0] + d.bbox[2] + r[0], d.bbox[1] + d.bbox[3] + r[1]] });
+      }
+    }
+  }
+  return fine ? Core.mergeDetections(all) : all;
+}
+
+function helmetInBackground(src, W, H, conf, motoBoxes, allPersons) {
+  S.hBusy = true;
+  const snap = document.createElement("canvas");   // ถ่ายภาพเฟรมนี้เก็บไว้ (เฟรมกล้องจะเปลี่ยนระหว่างรอ)
+  snap.width = W; snap.height = H;
+  snap.getContext("2d").drawImage(src, 0, 0, W, H);
+  const t0 = performance.now();
+  (async () => {
+    const map = helmetClassMap();
+    let raw = [];
+    if ($("modeSel").value === "fine" && motoBoxes.length) {
+      // ตัดภาพรอบรถแต่ละคันแล้วตรวจหมวก -> หัวคนขี่ใหญ่ขึ้นในภาพที่ส่งเข้าโมเดล
+      const c = document.createElement("canvas"), x = c.getContext("2d");
+      for (const mb of motoBoxes.slice(0, 3)) {
+        const r = Core.expand(mb, 0.25, 1.0, W, H), rw = r[2] - r[0], rh = r[3] - r[1];
+        c.width = rw; c.height = rh; x.drawImage(snap, r[0], r[1], rw, rh, 0, 0, rw, rh);
+        for (const d of await runYolo(S.helmet, c, rw, rh, allPersons ? Math.min(conf, 0.1) : conf))
+          raw.push({ ...d, box: [d.box[0] + r[0], d.box[1] + r[1], d.box[2] + r[0], d.box[3] + r[1]] });
+      }
+    } else raw = await runYolo(S.helmet, snap, W, H, allPersons ? Math.min(conf, 0.1) : conf);
+    const all = raw.filter(d => map[d.cls] !== null && map[d.cls] !== undefined)
+                   .map(d => ({ box: d.box, ok: map[d.cls], conf: d.conf, name: S.helmetNames[d.cls] || String(d.cls) }));
+    S.hRaw = all;                                  // ทุกผล (ใช้แสดงในโหมดทดสอบ)
+    S.hDets = all.filter(d => d.conf >= conf);     // ผลที่ผ่านความมั่นใจขั้นต่ำ (ใช้ตัดสินจริง)
+    S.hAt = performance.now();
+    S.tHelmet = S.hAt - t0;
+  })().catch(e => console.error(e)).finally(() => { S.hBusy = false; });
+}
+
+async function processFrame() {
+  const src = S.source;
+  const W = src.videoWidth || src.naturalWidth, H = src.videoHeight || src.naturalHeight;
+  if (!W || !H) return;
+  if (canvas.width !== W) canvas.width = W;
+  if (canvas.height !== H) canvas.height = H;
+  S.frame++;
+  const conf = +$("optConf").value;
+
+  // 1) คน / มอไซค์
+  const tDet0 = performance.now();
+  const dets = await detectPeopleBikes(src, W, H, conf);
+  S.tDetect = performance.now() - tDet0;
+  const persons = [], motos = [];
+  for (const d of dets) {
+    if (d.cls === "person") persons.push(d.box);
+    else if (d.cls === "motorcycle") motos.push({ box: d.box });
+  }
+  Core.assignRiders(persons, motos, W, H);
+  const riding = motos.filter(m => m.riders.length);
+
+  // 2) ติดตามรถด้วย IoU -> ID คงที่ข้ามเฟรม
+  for (const m of riding) {
+    let best = null, bestI = 0.3;
+    for (const t of S.motoTracks) { const v = Core.iou(m.box, t.box); if (v > bestI) { best = t; bestI = v; } }
+    if (!best) { best = { id: S.nextId++, text: "", conf: 0, firstSeen: S.frame, logged: false, source: "motorcycle" }; S.motoTracks.push(best); }
+    best.box = m.box; best.lastSeen = S.frame; m.track = best;
+  }
+  S.motoTracks = S.motoTracks.filter(t => S.frame - t.lastSeen < 30);
+
+  // 3) หมวก
+  let helmetDets = [];
+  const wantHelmet = doHelmet(), wantPlate = doPlate();
+  const allPersons = wantHelmet && $("optAllPersons").checked;
+  const needHelmet = wantHelmet && (riding.length || (allPersons && persons.length));
+  if (RF.enabled()) {
+    if (RF.ready() && needHelmet) rfMaybeSend(src, W, H);
+    helmetDets = rfCurrentDets();
+  } else if (S.helmet && needHelmet) {
+    // รันโมเดลหมวกเบื้องหลัง ไม่ให้ภาพสดต้องรอ (ใช้ผลล่าสุดที่ได้ ไม่เกิน 1.5 วินาที)
+    if (!S.hBusy) helmetInBackground(src, W, H, conf, riding.map(m => m.box), allPersons);
+    if (S.kind === "image") { while (S.hBusy) await new Promise(r => setTimeout(r, 30)); }
+    helmetDets = performance.now() - (S.hAt || 0) < 1500 ? S.hDets : [];
+  }
+
+  // 4) ป้าย (โมเดล: ทั้งภาพครั้งเดียว)
+  const scan = $("optScan").checked;
+  let modelPlates = null;
+  if (wantPlate && S.plate && (riding.length || scan)) modelPlates = await runYolo(S.plate, src, W, H, conf * 0.75);
+
+  ctx.drawImage(src, 0, 0, W, H);
+  const lw = Math.max(2, Math.round(W / 400)), fs = Math.max(14, Math.round(W / 45));
+  ctx.lineWidth = lw; ctx.font = `600 ${fs}px "Sarabun","Leelawadee UI",Tahoma,sans-serif`;
+
+  let nVio = 0, nPlates = 0;
+  const usedPlateBoxes = [];
+  // จับคู่ผลหมวกกับทุกคนในภาพครั้งเดียว
+  const hMatch = new Map();
+  if (wantHelmet) Core.matchHelmets(persons, helmetDets).forEach((m, i) => hMatch.set(persons[i], m));
+  const statusOf = p => (hMatch.get(p) || { status: null }).status;
+  const wantFace = wantHelmet && $("optFace").checked && Reg.students.some(s => s.faces && s.faces.length);
+  if (wantFace && !FaceID.ready) FaceID.load();
+  // วาดผลหมวก 1 กรอบต่อคน: ใช้กรอบหัวจริงจากโมเดล ถ้าไม่มีใช้ตำแหน่งหัวโดยประมาณ (เส้นประ)
+  const drawHead = (p, suffix) => {
+    const m = hMatch.get(p) || { status: null, det: null };
+    if (m.det) {
+      const col = m.status ? COLORS.ok : COLORS.bad;
+      box(m.det.box, col);
+      label(`${m.status ? "สวมหมวก" : "ไม่สวมหมวก"} ${Math.round(m.det.conf * 100)}%${suffix}`, m.det.box[0], m.det.box[1], col);
+      // คนไม่สวมหมวก: จำหน้าแล้วแสดงชื่อใต้กรอบ
+      let face = null;
+      if (wantFace && m.status === false) {
+        const res = FaceID.track(src, m.det.box, W, H);
+        if (res && res.student) {
+          face = res.student;
+          label(`${face.name}${face.room ? " " + face.room : ""} · ${Math.round((1 - res.dist) * 100)}%`, m.det.box[0], m.det.box[3] + fs + 8, "#1E2846");
+        } else if (res && res.unknown) label("ไม่พบในทะเบียนใบหน้า", m.det.box[0], m.det.box[3] + fs + 8, "#475569");
+      }
+      return { box: m.det.box, face };
+    }
+    const hd = Core.headRegion(p);
+    // กรอบคนซ้ำ/กรอบที่จับผิด: หัวในบริเวณนี้ถูกจับคู่กับคนอื่นไปแล้ว -> ไม่ต้องวาดอะไร
+    const hdx = Core.expand(hd, 0.2, 0.6, 1e9, 1e9);
+    for (const o of hMatch.values()) if (o.det && Core.overlapRatio(o.det.box, hdx) > 0.5) return null;
+    // โมเดลเห็นแต่ไม่มั่นใจพอ -> บอกเปอร์เซ็นต์ไว้ด้วย
+    let weak = null;
+    if (allPersons) for (const d of (performance.now() - (S.hAt || 0) < 1500 ? (S.hRaw || []) : []))
+      if (Core.overlapRatio(d.box, Core.expand(hd, 0.2, 0.3, 1e9, 1e9)) > 0.5 && (!weak || d.conf > weak.conf)) weak = d;
+    ctx.save(); ctx.setLineDash([lw * 3, lw * 3]); box(hd, COLORS.unk); ctx.restore();
+    label(weak ? `ไม่แน่ใจ (${weak.ok ? "สวม" : "ไม่สวม"} ${Math.round(weak.conf * 100)}%)${suffix}` : `?${suffix}`, hd[0], hd[1], COLORS.unk);
+    return { box: hd, face: null };
+  };
+  for (const m of riding) {
+    const t = m.track;
+    const st = wantHelmet ? m.riders.map(statusOf) : [];
+    const noHelmet = st.filter(s => s === false).length;
+
+    // ป้ายของรถคันนี้
+    let pbox = null;
+    if (!wantPlate) { /* ไม่ตรวจป้าย */ }
+    else if (modelPlates) {
+      const inMoto = modelPlates.filter(p => Core.overlapRatio(p.box, m.box) > 0.6);
+      if (inMoto.length) pbox = inMoto[0].box;
+    } else {
+      const lower = Core.clip([m.box[0], m.box[1] + 0.45 * (m.box[3] - m.box[1]), m.box[2], m.box[3]], W, H);
+      const c = fallbackPlates(src, lower, { topK: 1 });
+      if (c.length) pbox = Core.clip(c[0].box, W, H);
+    }
+    if (pbox) {
+      usedPlateBoxes.push(pbox);
+      t.fromModel = !!modelPlates;
+      if (!t.text || S.frame - (t.lastOcr || 0) > 15) queueOcr(src, pbox, t);
+    }
+    if (wantPlate && t.text) nPlates++;
+
+    // วาด
+    const mc = noHelmet ? COLORS.bad : COLORS.moto;
+    box(m.box, mc);
+    if (wantHelmet) m.riders.forEach(p => { const r = drawHead(p, ""); if (r && r.face && !t.face) t.face = r.face; });
+    if (pbox) box(pbox, COLORS.plate);
+    const who = t.parsed ? Core.matchStudent(t.parsed, Reg.students) : null;
+    label(`ID ${t.id}${wantPlate && t.text ? " | " + t.text : ""}${wantPlate && who ? " | " + who.student.name + (who.student.room ? " " + who.student.room : "") + (who.exact ? "" : "?") : ""}`,
+          m.box[0], m.box[3] + fs + 8, mc);
+
+    // บันทึกการฝ่าฝืน (คันละครั้ง) รอให้อ่านป้ายได้ก่อน หรือรอไม่เกิน ~1 วินาที
+    if (noHelmet) {
+      nVio++;
+      const ready = S.kind === "image" || !wantPlate || t.text || S.frame - t.firstSeen > 30;
+      if (ready && !t.logged) {
+        t.logged = true;
+        const ev = Core.expand(m.box, 0.1, 0.9, W, H);
+        S.violations.unshift({
+          time: new Date(), id: t.id, riders: m.riders.length, noHelmet,
+          plate: t.text, parsed: t.parsed || null, conf: t.conf || 0, face: t.face || null,
+          img: cropCanvas(canvas, ev).toDataURL("image/jpeg", 0.8),
+          plateImg: pbox ? cropCanvas(src, pbox).toDataURL("image/jpeg", 0.85) : "",
+        });
+        renderLists();
+      }
+    }
+  }
+
+  // โหมดทดสอบ: แสดงผลหมวกของคนที่ไม่ได้อยู่บนรถ (ไม่บันทึกการฝ่าฝืน)
+  let nTestBad = 0;
+  if (allPersons && !RF.enabled() && S.helmet && S.hAt && performance.now() - S.hAt < 1500 && !(S.hRaw || []).length)
+    label("โมเดลหมวกไม่เจออะไรเลยในภาพนี้", 10, H - 12, "#64748B");
+  if (allPersons) {
+    const onBike = new Set(riding.flatMap(m => m.riders));
+    for (const p of persons) {
+      if (onBike.has(p)) continue;
+      const s = statusOf(p);
+      if (s === false) nTestBad++;
+      drawHead(p, " (ทดสอบ)");   // โหมดทดสอบ: แสดงบนจออย่างเดียว ไม่บันทึกลงรายการฝ่าฝืน
+    }
+  }
+  S.personTracks = (S.personTracks || []).filter(t => S.frame - t.lastSeen < 30);
+
+  // 5) หาป้ายทั้งภาพ
+  if (scan && wantPlate) {
+    const exclude = riding.map(m => Core.expand(m.box, 0.05, 0.05, W, H));
+    let cands = modelPlates ? modelPlates.map(p => ({ box: p.box, fromModel: true }))
+                            : fallbackPlates(src, [0, 0, W, H], { minAreaFrac: 0.002, maxAreaFrac: 0.25, minScore: 0.5, topK: 3 })
+                                .map(c => ({ box: Core.clip(c.box, W, H), fromModel: false }));
+    // ไม่หาป้ายบนตัวคน (หน้า หูฟัง เสื้อ) — ป้ายจริงไม่อยู่ช่วงบนของคน
+    for (const p of persons) exclude.push([p[0], p[1], p[2], p[1] + 0.65 * (p[3] - p[1])]);
+    cands = cands.filter(c => !exclude.some(e => Core.overlapRatio(c.box, e) > (c.fromModel ? 0.6 : 0.25)));
+    for (const c of cands) {
+      let best = null, bestI = 0.3;
+      for (const t of S.freePlates) { const v = Core.iou(c.box, t.box); if (v > bestI) { best = t; bestI = v; } }
+      if (!best) { best = { text: "", conf: 0, fromModel: c.fromModel, source: "scan" }; S.freePlates.push(best); }
+      best.box = c.box; best.lastSeen = S.frame;
+      if (!best.text || S.frame - (best.lastOcr || 0) > 30) queueOcr(src, c.box, best);
+    }
+    S.freePlates = S.freePlates.filter(t => S.frame - t.lastSeen <= 15);
+    for (const t of S.freePlates) {
+      if (t.lastSeen !== S.frame || (!t.text && !t.fromModel)) continue;
+      if (t.text) nPlates++;
+      box(t.box, COLORS.plate);
+      label(t.text || "ป้าย", t.box[0], t.box[1], COLORS.plate);
+    }
+  }
+
+  // สถิติ
+  $("s-moto").textContent = riding.length;
+  // โหมดทดสอบ: นับรวมคนที่ไม่ได้อยู่บนรถด้วย ให้ตรงกับที่เห็นบนจอ (แต่ไม่บันทึกลงรายการ)
+  $("s-vio").textContent = wantHelmet ? nVio + nTestBad : "–";
+  $("s-vio-l").textContent = allPersons ? "ไม่สวมหมวก (รวมทดสอบ)" : "ไม่สวมหมวก";
+  $("s-plate").textContent = wantPlate ? nPlates : "–";
+  S.fpsN++;
+  const now = performance.now();
+  if (now - S.fpsT > 1000) {
+    $("s-fps").textContent = (S.fpsN * 1000 / (now - S.fpsT)).toFixed(1); S.fpsT = now; S.fpsN = 0;
+    // บอกว่าส่วนไหนใช้เวลาเท่าไร (มิลลิวินาที) จะได้รู้ว่าอะไรช้า
+    const parts = [`คน/รถ ${Math.round(S.tDetect || 0)}ms`];
+    if (S.tHelmet && wantHelmet && S.helmet && !RF.enabled()) parts.push(`หมวก ${Math.round(S.tHelmet)}ms${S.helmet.device === "GPU" ? " GPU" : " CPU"}`);
+    $("s-fps-l").textContent = "FPS · " + parts.join(" · ");
+  }
+
+  function box(b, col) { ctx.strokeStyle = col; ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); }
+  function label(text, x, y, col) {
+    const w = ctx.measureText(text).width + 10;
+    y = Math.max(fs + 6, y);
+    ctx.fillStyle = col; ctx.fillRect(x, y - fs - 6, w, fs + 8);
+    ctx.fillStyle = "#fff"; ctx.fillText(text, x + 5, y - 4);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// รายการ + CSV
+// ---------------------------------------------------------------------------
+function logPlate(parsed, conf, img, source) {
+  const key = parsed.number ? parsed.prefix + "|" + parsed.number : parsed.text;
+  if (!key || S.seenPlates.has(key)) return;
+  S.seenPlates.add(key);
+  S.plates.unshift({ time: new Date(), ...parsed, conf, img, source });
+  // อัปเดตเลขป้ายในรายการฝ่าฝืนที่ยังไม่มีเลขป้าย
+  renderLists();
+}
+
+const fmtTime = d => d.toLocaleString("th-TH");
+function whoHtml(parsed) {
+  const m = parsed ? Core.matchStudent(parsed, Reg.students) : null;
+  if (!m) return parsed && parsed.number ? '<div class="s">ไม่พบในทะเบียนนักเรียน</div>' : "";
+  const s = m.student;
+  return `<div class="who${m.exact ? "" : " maybe"}"><svg class="ic sm" aria-hidden="true"><use href="#i-user"/></svg>${esc(s.name)} · ${esc(s.studentId)}${s.room ? " · " + esc(s.room) : ""}${m.exact ? "" : " (อาจเป็น)"}</div>`;
+}
+const whoCols = parsed => {
+  const m = parsed ? Core.matchStudent(parsed, Reg.students) : null;
+  return m ? [m.student.name, m.student.studentId, m.student.room, m.exact ? "ตรง" : "ใกล้เคียง"] : ["", "", "", ""];
+};
+function renderLists() {
+  // เติมเลขป้ายให้รายการฝ่าฝืนที่บันทึกก่อนอ่านป้ายเสร็จ
+  for (const v of S.violations) if (!v.plate || !v.face) {
+    const t = S.motoTracks.find(t => t.id === v.id);
+    if (t && t.text && !v.plate) { v.plate = t.text; v.parsed = t.parsed; }
+    if (t && t.face && !v.face) v.face = t.face;
+  }
+  $("vlist").innerHTML = S.violations.length ? S.violations.map(v => `
+    <div class="item">
+      <img src="${v.img}" data-zoom alt="">
+      ${v.plateImg ? `<img class="pl" src="${v.plateImg}" data-zoom alt="">` : ""}
+      <div>
+        <div class="t">${v.test ? "ไม่ได้ขี่รถ" : (esc(v.plate) || "อ่านป้ายไม่ได้")}<span class="tag">ไม่สวม ${v.noHelmet}/${v.riders} คน</span>${v.test ? '<span class="tag warn">ทดสอบ</span>' : ""}</div>
+        ${v.face && !(v.parsed && Core.matchStudent(v.parsed, Reg.students)) ? faceHtml(v.face) : whoHtml(v.parsed)}
+        <div class="s">${fmtTime(v.time)} · ID ${v.id}</div>
+      </div>
+    </div>`).join("") : '<div class="none">ยังไม่มี</div>';
+  $("plist").innerHTML = S.plates.length ? S.plates.map(p => `
+    <div class="item">
+      <img class="pl" src="${p.img}" data-zoom alt="">
+      <div>
+        <div class="t">${esc(p.text)}</div>
+        <div class="s">หมวด ${esc(p.prefix) || "-"} · เลข ${esc(p.number) || "-"} · ${esc(p.province) || "ไม่ทราบจังหวัด"}</div>
+        ${whoHtml(p)}
+        <div class="s">${fmtTime(p.time)} · ความมั่นใจ ${Math.round(p.conf * 100)}%</div>
+      </div>
+    </div>`).join("") : '<div class="none">ยังไม่มี</div>';
+}
+setInterval(() => { if (S.violations.some(v => !v.plate || !v.face)) renderLists(); }, 2000);
+
+function downloadCsv(name, header, rows) {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = "﻿" + [header, ...rows].map(r => r.map(q).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+$("csvVio").onclick = () => downloadCsv(`violations_${stamp()}.csv`,
+  ["เวลา", "ประเภท", "ID", "จำนวนคน", "ไม่สวมหมวก", "ป้ายทะเบียน", "ความมั่นใจ OCR", "ชื่อนักเรียน", "รหัสนักเรียน", "ห้อง", "การจับคู่"],
+  S.violations.map(v => {
+    let who = whoCols(v.parsed);
+    if (!who[0] && v.face) who = [v.face.name, v.face.studentId, v.face.room, "ใบหน้า"];
+    return [fmtTime(v.time), v.test ? "ทดสอบ" : "จริง", v.id, v.riders, v.noHelmet, v.plate, v.conf.toFixed(2), ...who];
+  }));
+$("csvPlate").onclick = () => downloadCsv(`plates_${stamp()}.csv`,
+  ["เวลา", "ป้ายทะเบียน", "หมวด", "เลข", "จังหวัด", "ความมั่นใจ OCR", "ที่มา", "ชื่อนักเรียน", "รหัสนักเรียน", "ห้อง", "การจับคู่"],
+  S.plates.map(p => [fmtTime(p.time), p.text, p.prefix, p.number, p.province, p.conf.toFixed(2), p.source, ...whoCols(p)]));
+
+// ---------------------------------------------------------------------------
+// จดจำใบหน้า (face-api: ตรวจหน้า + แปลงเป็นตัวเลข 128 ค่า แล้วเทียบระยะห่าง)
+// ---------------------------------------------------------------------------
+const FACE_CDN = {
+  lib: "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/dist/face-api.js",
+  models: "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/model/",
+};
+const FACE_THRESHOLD = 0.5;      // ระยะห่างไม่เกินนี้ = คนเดียวกัน (ยิ่งน้อยยิ่งเข้ม)
+const FaceID = {
+  ready: null, matcher: null, matcherKey: "", busy: false, cache: [],
+  load() {
+    if (this.ready) return this.ready;
+    const b = $("b-face"); b.style.display = ""; badge("b-face", "load", "จดจำใบหน้า");
+    this.ready = (async () => {
+      await loadScript(FACE_CDN.lib);
+      await faceapi.nets.tinyFaceDetector.loadFromUri(FACE_CDN.models);
+      await faceapi.nets.faceLandmark68Net.loadFromUri(FACE_CDN.models);
+      await faceapi.nets.faceRecognitionNet.loadFromUri(FACE_CDN.models);
+      badge("b-face", "on", "จดจำใบหน้า");
+      return true;
+    })();
+    this.ready.catch(e => { console.error(e); badge("b-face", "off", "จดจำใบหน้า"); this.ready = null; });
+    return this.ready;
+  },
+  // คืน {desc:[128], score, box} ของหน้าที่ใหญ่/ชัดที่สุด หรือ null ถ้าไม่เจอหน้า
+  async describe(input, inputSize = 320) {
+    await this.load();
+    const r = await faceapi.detectSingleFace(input, new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: 0.45 }))
+      .withFaceLandmarks().withFaceDescriptor();
+    return r ? { desc: Array.from(r.descriptor, v => +v.toFixed(4)), score: r.detection.score, box: r.detection.box } : null;
+  },
+  getMatcher(students) {
+    const withFace = students.filter(s => s.faces && s.faces.length);
+    const key = withFace.map(s => s.studentId + ":" + s.faces.length).join("|");
+    if (key !== this.matcherKey) {
+      this.matcherKey = key;
+      this.matcher = withFace.length ? new faceapi.FaceMatcher(
+        withFace.map(s => new faceapi.LabeledFaceDescriptors(s.studentId, s.faces.map(f => new Float32Array(f)))), FACE_THRESHOLD) : null;
+    }
+    return this.matcher;
+  },
+  async identify(canvas) {
+    const d = await this.describe(canvas, 224);
+    if (!d) return { noFace: true };
+    const m = this.getMatcher(Reg.students);
+    if (!m) return { unknown: true };
+    const best = m.findBestMatch(new Float32Array(d.desc));
+    const st = best.label !== "unknown" && Reg.students.find(x => x.studentId === best.label);
+    return st ? { student: { studentId: st.studentId, name: st.name, room: st.room }, dist: best.distance } : { unknown: true, dist: best.distance };
+  },
+  // ติดตามหัวแต่ละหัวข้ามเฟรม และส่งไปจำหน้าเป็นระยะ (ไม่บล็อกภาพสด)
+  track(src, hb, W, H) {
+    const now = performance.now();
+    let e = null, bi = 0.25;
+    for (const c of this.cache) { const v = Core.iou(c.box, hb); if (v > bi) { e = c; bi = v; } }
+    if (!e) { e = { box: hb, at: 0, result: null }; this.cache.push(e); }
+    e.box = hb; e.seen = now;
+    const settled = e.result && e.result.student;
+    if (!this.busy && now - e.at > (settled ? 4000 : 1200)) {
+      this.busy = true; e.at = now;
+      const r = Core.expand(hb, 0.35, 0.35, W, H), c = document.createElement("canvas");
+      c.width = r[2] - r[0]; c.height = r[3] - r[1];
+      c.getContext("2d").drawImage(src, r[0], r[1], c.width, c.height, 0, 0, c.width, c.height);
+      this.identify(c).then(res => {
+        // จำชื่อไว้ ไม่ให้หายเมื่อเฟรมถัดไปหาหน้าไม่เจอชั่วคราว
+        if (res.student || !e.result || !e.result.student) e.result = res;
+      }).catch(err => console.warn(err)).finally(() => { this.busy = false; });
+    }
+    this.cache = this.cache.filter(c => now - c.seen < 2000);
+    return e.result;
+  },
+};
+const faceHtml = f => f ? `<div class="who"><svg class="ic sm" aria-hidden="true"><use href="#i-user"/></svg>${esc(f.name)} · ${esc(f.studentId)}${f.room ? " · " + esc(f.room) : ""} <span class="hint">(จากใบหน้า)</span></div>` : "";
+
+// ---------------------------------------------------------------------------
+// ลงทะเบียนนักเรียน (เก็บใน localStorage ของเบราว์เซอร์)
+// ---------------------------------------------------------------------------
+const Reg = (() => {
+  const KEY = "helmetPlate.students.v1";
+  let students = [];
+  let editing = null;   // studentId ที่กำลังแก้ไข
+
+  function load() {
+    try { students = JSON.parse(localStorage.getItem(KEY) || "[]"); }
+    catch (e) { students = []; }
+    if (!Array.isArray(students)) students = [];
+  }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(students)); return true; }
+    catch (e) { $("regMsg").textContent = "บันทึกลงเบราว์เซอร์ไม่ได้ — กรุณากด “ส่งออก CSV” เพื่อเก็บข้อมูล"; return false; }
+  }
+
+  const fmtPlate = s => [Core.normPrefix(s.prefix), Core.normNumber(s.number) || ""].filter(Boolean).join(" ");
+
+  function violationsOf(s) {
+    return S.violations.filter(v => {
+      const m = v.parsed ? Core.matchStudent(v.parsed, students) : null;
+      return (m && m.student.studentId === s.studentId) || (!m && v.face && v.face.studentId === s.studentId);
+    }).length;
+  }
+
+  function render() {
+    const q = $("search").value.trim().toLowerCase();
+    const rows = students
+      .filter(s => !q || [s.name, s.studentId, s.room, fmtPlate(s), s.province].join(" ").toLowerCase().includes(q))
+      .sort((a, b) => (a.room || "").localeCompare(b.room || "", "th", { numeric: true }) ||
+                      String(a.studentId).localeCompare(String(b.studentId), "th", { numeric: true }));
+    $("stuCount").textContent = `(${students.length} คน${q ? `, แสดง ${rows.length}` : ""})`;
+    $("stuBody").innerHTML = rows.length ? rows.map(s => {
+      const vc = violationsOf(s);
+      return `<tr>
+        <td class="num">${esc(s.studentId)}</td>
+        <td>${esc(s.name)}</td>
+        <td>${esc(s.room) || "-"}</td>
+        <td>${fmtPlate(s) ? `<span class="pl-chip">${esc(fmtPlate(s))}</span> <span class="count">${esc(s.province)}</span>` : '<span class="count">ไม่มีรถ</span>'}</td>
+        <td>${s.faces && s.faces.length ? `<span class="facechip"><svg class="ic sm" aria-hidden="true"><use href="#i-user"/></svg>${s.faces.length} รูป</span>` : '<span class="count">-</span>'}</td>
+        <td class="num">${vc ? `<span class="vcount">${vc}</span>` : "0"}</td>
+        <td class="acts"><button class="sec" data-edit="${esc(s.studentId)}">แก้ไข</button><button class="danger" data-del="${esc(s.studentId)}">ลบ</button></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="7" class="none">${students.length ? "ไม่พบที่ค้นหา" : "ยังไม่มีรายชื่อ — กรอกฟอร์มด้านซ้าย หรือนำเข้า CSV"}</td></tr>`;
+  }
+
+  function preview() {
+    const p = Core.normPrefix($("fPrefix").value), n = Core.normNumber($("fNumber").value);
+    $("preview").innerHTML = `<div class="p1">${esc(p) || "—"}</div><div class="p2">${esc($("fProvince").value.trim()) || "จังหวัด"}</div><div class="p3">${esc(n) || "—"}</div>`;
+  }
+
+  // ---------- ใบหน้าในฟอร์ม ----------
+  let formFaces = [], faceThumbs = [], faceStream = null;
+  function renderFaces() {
+    $("faceCount").textContent = formFaces.length ? `${formFaces.length} รูป` : "ยังไม่มี";
+    $("faceThumbs").innerHTML = formFaces.map((_, i) =>
+      faceThumbs[i] ? `<span><img src="${faceThumbs[i]}" alt="ใบหน้ารูปที่ ${i + 1}"></span>` : `<span>${i + 1}</span>`).join("");
+  }
+  function stopFaceCam() {
+    if (faceStream) { faceStream.getTracks().forEach(t => t.stop()); faceStream = null; }
+    $("faceVideo").style.display = "none"; $("btnFaceShot").disabled = true;
+  }
+  async function addFaceFrom(input, label) {
+    $("faceMsg").textContent = "กำลังหาใบหน้า... (ครั้งแรกต้องโหลดตัวจำหน้า สักครู่)";
+    try {
+      const d = await FaceID.describe(input, 416);
+      if (!d) { $("faceMsg").textContent = `ไม่เจอใบหน้าใน${label} — หันหน้าตรง แสงสว่างพอ แล้วลองใหม่`; return false; }
+      formFaces.push(d.desc);
+      // รูปย่อแสดงในฟอร์มเท่านั้น (ไม่บันทึก)
+      const c = document.createElement("canvas"); c.width = c.height = 88;
+      const b = d.box, side = Math.max(b.width, b.height) * 1.3, cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+      c.getContext("2d").drawImage(input, cx - side / 2, cy - side / 2, side, side, 0, 0, 88, 88);
+      faceThumbs[formFaces.length - 1] = c.toDataURL("image/jpeg", 0.7);
+      renderFaces();
+      $("faceMsg").textContent = `เพิ่มใบหน้าแล้ว (${formFaces.length} รูป) — ${formFaces.length < 3 ? "แนะนำให้ถ่ายอีก " + (3 - formFaces.length) + " รูป" : "พอแล้ว กดบันทึกได้เลย"}`;
+      return true;
+    } catch (e) { $("faceMsg").textContent = "โหลดตัวจำหน้าไม่ได้: " + e.message + " (ต้องต่ออินเทอร์เน็ต)"; return false; }
+  }
+  $("btnFaceCam").onclick = async () => {
+    if (faceStream) { stopFaceCam(); $("btnFaceCam").lastChild.textContent = "เปิดกล้อง"; return; }
+    try {
+      faceStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const v = $("faceVideo"); v.srcObject = faceStream; v.style.display = "block"; await v.play();
+      $("btnFaceShot").disabled = false; $("btnFaceCam").lastChild.textContent = "ปิดกล้อง";
+      FaceID.load();
+    } catch (e) { $("faceMsg").textContent = "เปิดกล้องไม่ได้: " + e.message; }
+  };
+  $("btnFaceShot").onclick = async () => {
+    const v = $("faceVideo"), c = document.createElement("canvas");
+    c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
+    $("btnFaceShot").disabled = true;
+    await addFaceFrom(c, "ภาพจากกล้อง");
+    $("btnFaceShot").disabled = !faceStream;
+  };
+  $("faceFile").onchange = async e => {
+    for (const f of [...e.target.files]) {
+      const img = new Image(); img.src = URL.createObjectURL(f);
+      try { await img.decode(); await addFaceFrom(img, "รูป " + f.name); } finally { URL.revokeObjectURL(img.src); }
+    }
+    e.target.value = "";
+  };
+  $("btnFaceClear").onclick = () => { formFaces = []; faceThumbs = []; renderFaces(); $("faceMsg").textContent = "ลบใบหน้าในฟอร์มแล้ว — กดบันทึกเพื่อยืนยัน"; };
+
+  function clearForm() {
+    editing = null;
+    formFaces = []; faceThumbs = []; renderFaces(); stopFaceCam(); $("btnFaceCam").lastChild.textContent = "เปิดกล้อง";
+    $("stuForm").reset(); $("formErr").textContent = "";
+    $("formTitle").textContent = "เพิ่มนักเรียน"; $("btnSave").textContent = "บันทึก";
+    $("fId").disabled = false;
+    preview();
+  }
+
+  function fillForm(s) {
+    editing = s.studentId;
+    $("fName").value = s.name; $("fId").value = s.studentId; $("fRoom").value = s.room || "";
+    $("fPrefix").value = s.prefix || ""; $("fNumber").value = s.number || ""; $("fProvince").value = s.province || "";
+    formFaces = (s.faces || []).slice(); faceThumbs = []; renderFaces();
+    $("faceConsent").checked = formFaces.length > 0;
+    $("formTitle").textContent = "แก้ไข: " + s.name; $("btnSave").textContent = "บันทึกการแก้ไข";
+    $("formErr").textContent = "";
+    preview();
+    $("fName").focus();
+  }
+
+  // ตรวจและเพิ่ม/แก้ไข 1 คน  คืนข้อความ error หรือ ""
+  function upsert(rec, replaceId) {
+    rec = {
+      name: String(rec.name || "").trim(),
+      studentId: String(rec.studentId || "").trim(),
+      room: String(rec.room || "").trim(),
+      prefix: Core.normPrefix(rec.prefix),
+      number: Core.normNumber(rec.number),
+      province: String(rec.province || "").trim(),
+      faces: Array.isArray(rec.faces) ? rec.faces : [],
+    };
+    if (!rec.name) return "กรุณากรอกชื่อ";
+    if (!rec.studentId) return "กรุณากรอกรหัสนักเรียน";
+    if (!!rec.prefix !== !!rec.number) return "กรอกทะเบียนรถให้ครบทั้งหมวดและเลข (หรือเว้นว่างทั้งคู่ถ้าไม่มีรถ)";
+    if (rec.province) {
+      const [p] = Core.matchProvince(rec.province, 0.7);
+      if (!p) return "ไม่รู้จักจังหวัด “" + rec.province + "”";
+      rec.province = p;
+    }
+    const idOwner = students.find(s => s.studentId === rec.studentId);
+    if (idOwner && idOwner.studentId !== replaceId) return "รหัสนักเรียน " + rec.studentId + " มีอยู่แล้ว (" + idOwner.name + ")";
+    const key = Core.plateKey(rec.prefix, rec.number);
+    if (key) {
+      const dup = students.find(s => s.studentId !== replaceId && Core.plateKey(s.prefix, s.number) === key &&
+                                     (!s.province || !rec.province || s.province === rec.province));
+      if (dup) return "ทะเบียน " + rec.prefix + " " + rec.number + " ลงไว้แล้วโดย " + dup.name + " (" + dup.studentId + ")";
+    }
+    if (replaceId) students = students.filter(s => s.studentId !== replaceId);
+    students.push(rec);
+    return "";
+  }
+
+  // ---------- CSV ----------
+  function parseCsv(text) {
+    text = text.replace(/^\uFEFF/, "");
+    const rows = []; let row = [], cur = "", q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+        else if (c === '"') q = false;
+        else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === ",") { row.push(cur); cur = ""; }
+      else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(cur); cur = "";
+        if (row.some(x => x.trim())) rows.push(row);
+        row = [];
+      } else cur += c;
+    }
+    row.push(cur); if (row.some(x => x.trim())) rows.push(row);
+    return rows;
+  }
+  const COLS = {
+    name: ["ชื่อ-นามสกุล", "ชื่อ", "ชื่อนักเรียน", "name"],
+    studentId: ["รหัสนักเรียน", "รหัส", "เลขประจำตัว", "id", "student_id"],
+    room: ["ห้อง", "ห้องเรียน", "ชั้น", "room", "class"],
+    prefix: ["หมวด", "หมวดทะเบียน", "prefix"],
+    number: ["เลข", "เลขทะเบียน", "number"],
+    province: ["จังหวัด", "province"],
+    plate: ["ทะเบียน", "ทะเบียนรถ", "ป้ายทะเบียน", "plate"],
+  };
+  function importCsv(text) {
+    const rows = parseCsv(text);
+    if (rows.length < 2) return "ไฟล์ไม่มีข้อมูล";
+    const head = rows[0].map(h => h.trim().toLowerCase());
+    const idx = {};
+    for (const [k, names] of Object.entries(COLS)) idx[k] = head.findIndex(h => names.includes(h));
+    if (idx.name < 0 || idx.studentId < 0) return "ไม่พบคอลัมน์ “ชื่อ-นามสกุล” และ “รหัสนักเรียน” (ดาวน์โหลดแบบฟอร์ม CSV เป็นตัวอย่าง)";
+    let added = 0, updated = 0; const errs = [];
+    rows.slice(1).forEach((r, i) => {
+      const get = k => idx[k] >= 0 ? (r[idx[k]] || "").trim() : "";
+      const rec = { name: get("name"), studentId: get("studentId"), room: get("room"),
+                    prefix: get("prefix"), number: get("number"), province: get("province") };
+      if (!rec.prefix && !rec.number && get("plate")) {   // คอลัมน์ทะเบียนรวม เช่น "1กข 123 เชียงใหม่"
+        const p = Core.parseThaiPlate(get("plate").split(/\s*\/\s*|\n/));
+        rec.prefix = p.prefix; rec.number = p.number; rec.province = rec.province || p.province;
+      }
+      const exists = students.some(s => s.studentId === rec.studentId.trim());
+      if (exists) rec.faces = (students.find(s => s.studentId === rec.studentId.trim()).faces || []);  // นำเข้า CSV ไม่ลบใบหน้าเดิม
+      const err = upsert(rec, exists ? rec.studentId.trim() : null);
+      if (err) errs.push(`แถว ${i + 2}: ${err}`); else exists ? updated++ : added++;
+    });
+    save(); render(); renderLists();
+    return `นำเข้าแล้ว: เพิ่ม ${added} คน, อัปเดต ${updated} คน` + (errs.length ? ` · ข้าม ${errs.length} แถว — ${errs.slice(0, 3).join(" | ")}${errs.length > 3 ? " ..." : ""}` : "");
+  }
+
+  // ---------- events ----------
+  $("provList").innerHTML = Core.PROVINCES.map(p => `<option value="${p}">`).join("");
+  ["fPrefix", "fNumber", "fProvince"].forEach(id => $(id).addEventListener("input", preview));
+  $("stuForm").onsubmit = e => {
+    e.preventDefault();
+    if (formFaces.length && !$("faceConsent").checked) {
+      $("formErr").textContent = "มีข้อมูลใบหน้า — ติ๊กยืนยันว่าได้รับความยินยอมแล้วก่อนบันทึก (หรือกด ลบใบหน้า)"; return;
+    }
+    const err = upsert({ name: $("fName").value, studentId: $("fId").value, room: $("fRoom").value,
+                         prefix: $("fPrefix").value, number: $("fNumber").value, province: $("fProvince").value,
+                         faces: formFaces }, editing);
+    if (err) { $("formErr").textContent = err; return; }
+    const was = editing;
+    save(); clearForm(); render(); renderLists();
+    $("regMsg").textContent = was ? "บันทึกการแก้ไขแล้ว" : "เพิ่มนักเรียนแล้ว";
+    $("fName").focus();
+  };
+  $("btnClear").onclick = clearForm;
+  $("search").oninput = render;
+  $("stuBody").onclick = e => {
+    const ed = e.target.dataset.edit, del = e.target.dataset.del;
+    if (ed) fillForm(students.find(s => s.studentId === ed));
+    if (del) {
+      const s = students.find(s => s.studentId === del);
+      if (s && confirm(`ลบ ${s.name} (${s.studentId}) ออกจากทะเบียน?`)) {
+        students = students.filter(x => x.studentId !== del);
+        if (editing === del) clearForm();
+        save(); render(); renderLists();
+        $("regMsg").textContent = "ลบแล้ว";
+      }
+    }
+  };
+  $("fileCsv").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    e.target.value = "";
+    $("regMsg").textContent = importCsv(await f.text());
+  };
+  $("btnExport").onclick = () => downloadCsv(`students_${stamp()}.csv`,
+    ["รหัสนักเรียน", "ชื่อ-นามสกุล", "ห้อง", "หมวด", "เลข", "จังหวัด"],
+    students.map(s => [s.studentId, s.name, s.room, s.prefix, s.number, s.province]));
+  $("btnTemplate").onclick = () => downloadCsv("students_template.csv",
+    ["รหัสนักเรียน", "ชื่อ-นามสกุล", "ห้อง", "หมวด", "เลข", "จังหวัด"],
+    [["12345", "สมชาย ใจดี", "ม.4/2", "1กข", "123", "เชียงใหม่"],
+     ["12346", "สมหญิง รักเรียน", "ม.5/1", "", "", ""]]);
+
+  document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+    document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === b));
+    document.querySelectorAll(".page").forEach(p => p.classList.toggle("active", p.id === b.dataset.page));
+    if (b.dataset.page === "pageReg") render();
+  });
+
+  load(); render(); preview();
+  // ออกจากหน้าลงทะเบียน -> ปิดกล้องของฟอร์ม
+  document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => { if (b.dataset.page !== "pageReg") stopFaceCam(); }));
+  return { get students() { return students; }, render, importCsv, upsert, _set: v => { students = v; } };
+})();
+
+document.querySelectorAll("label.filebtn").forEach(l => l.addEventListener("keydown", e => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); l.querySelector("input[type=file]").click(); }
+}));
+
+document.addEventListener("click", e => {
+  if (e.target.matches("[data-zoom]")) { $("lbimg").src = e.target.src; $("lb").style.display = "flex"; }
+  else if (e.target.closest("#lb")) $("lb").style.display = "none";
+});
+</script>
+</body>
+</html>
